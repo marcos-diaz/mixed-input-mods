@@ -4,38 +4,12 @@
 // switching the game out of KeyboardMouse mode.
 
 #include "headers/game.h"
-#include "headers/gamepad.h"
-#include "headers/hook.h"
+#include "headers/spec.h"
 
 #include <cstdint>
-#include <cstring>
 
 namespace mod::game {
 namespace {
-
-using UpdateInputFn = void(__fastcall*)(
-    uint8_t* playerInput,
-    void* param2,
-    void* param3,
-    void* param4,
-    void* inputMapper,
-    void* param6,
-    void* param7,
-    int32_t passIndex,
-    uint64_t param9,
-    int64_t deltaTimeNs,
-    uint32_t param11,
-    void* param12);
-
-// Returns non-zero when gameplay input is blocked (menus/UI/unfocused).
-using IsInputBlockedFn = uint8_t(__fastcall*)(void* inputMapper);
-
-constexpr size_t kMoveXOffset     = 0x2B8u; // float (+Right)
-constexpr size_t kMoveYOffset     = 0x2BCu; // float (+Forward)
-constexpr size_t kInputModeOffset = 0x2C0u; // uint8_t (0 = KeyboardMouse)
-
-UpdateInputFn    g_origUpdateInput = nullptr;
-IsInputBlockedFn g_isInputBlocked  = nullptr;
 
 // Unique 50-byte prologue of FUN_1402499a0 in enshrouded.exe (.text RVA 0x2499A0),
 // ending on the `call rel32` (0xE8) to FUN_140ec5750 (IsInputBlocked).
@@ -53,81 +27,42 @@ constexpr uint8_t kUpdateInputSig[] = {
     0xCF, 0xE8
 };
 
-// Resolves a 32-bit RIP-relative call target from the displacement address following 0xE8.
-IsInputBlockedFn ResolveCallTarget(const uint8_t* dispAddr) {
-    int32_t disp = 0;
-    std::memcpy(&disp, dispAddr, sizeof(disp));
-    return reinterpret_cast<IsInputBlockedFn>(dispAddr + 4 + disp);
+// void __fastcall UpdateInput(uint8_t* playerInput [Arg0], ..., void* inputMapper [Arg4],
+//                             ..., int32_t passIndex [Arg7], ...)
+constexpr spec::GameSpec MakeSpec() {
+    using namespace spec;
+    GameSpec s{};
+    s.exeName = L"enshrouded.exe";
+
+    s.symbolCount = 2;
+    s.symbols[0].kind         = SymKind::Pattern;
+    s.symbols[0].pat          = kUpdateInputSig;
+    s.symbols[0].patLen       = sizeof(kUpdateInputSig);
+    s.symbols[0].minTailBytes = 4;
+
+    s.symbols[1].kind    = SymKind::Rel32From; // FUN_140ec5750 (IsInputBlocked)
+    s.symbols[1].baseSym = 0;
+    s.symbols[1].offset  = sizeof(kUpdateInputSig);
+
+    s.hookCount = 1;
+    s.hooks[0].kind       = HookKind::InlinePost;
+    s.hooks[0].targetSym  = 0;
+    s.hooks[0].patchLen   = 15;
+    s.hooks[0].preGate    = { true, 1, Loc::Arg4, true };       // IsInputBlocked(inputMapper) == 0
+    s.hooks[0].filter     = { Loc::Arg7, false, 0, 0, true };   // passIndex == 0
+    s.hooks[0].writeCount = 3;
+    s.hooks[0].writes[0]  = { WriteOp::Kind::StoreF32, Loc::Arg0, 0x2B8, ValSrc::StickX, 0 };
+    s.hooks[0].writes[1]  = { WriteOp::Kind::StoreF32, Loc::Arg0, 0x2BC, ValSrc::StickY, 0 };
+    s.hooks[0].writes[2]  = { WriteOp::Kind::StoreU8,  Loc::Arg0, 0x2C0, ValSrc::Const,  0 };
+    return s;
 }
 
-// Detour for Enshrouded's player input update (FUN_1402499a0).
-// Calls the original function first so keyboard/mouse state and InputMode stay intact,
-// then on the primary movement pass (`passIndex == 0`, when input is not blocked) polls
-// the DirectInput left stick and writes `(stickX, stickY)` into `playerInput` (+0x2B8/+0x2BC)
-// with `playerInput[0x2C0] = 0` whenever stick deflection is non-zero.
-void __fastcall HookUpdateInput(
-    uint8_t* playerInput,
-    void* param2,
-    void* param3,
-    void* param4,
-    void* inputMapper,
-    void* param6,
-    void* param7,
-    int32_t passIndex,
-    uint64_t param9,
-    int64_t deltaTimeNs,
-    uint32_t param11,
-    void* param12) {
-    const bool blocked =
-        g_isInputBlocked && inputMapper && (g_isInputBlocked(inputMapper) != 0);
-
-    g_origUpdateInput(
-        playerInput, param2, param3, param4, inputMapper, param6,
-        param7, passIndex, param9, deltaTimeNs, param11, param12);
-
-    if (passIndex != 0 || blocked || !playerInput) {
-        return;
-    }
-
-    float stickX = 0.0f, stickY = 0.0f;
-    if (directinput::PollLeftStick(stickX, stickY)) {
-        *reinterpret_cast<float*>(playerInput + kMoveXOffset) = stickX;
-        *reinterpret_cast<float*>(playerInput + kMoveYOffset) = stickY;
-        playerInput[kInputModeOffset] = 0;
-    }
-}
+constexpr spec::GameSpec kSpec = MakeSpec();
 
 } // namespace
 
-// Installs the Enshrouded MKB movement-stick hook during DLL startup.
-// Verifies the host executable is `enshrouded.exe`, locates its `.text` section,
-// scans for the unique 50-byte prologue of FUN_1402499a0, resolves FUN_140ec5750,
-// and installs a 15-byte inline trampoline detouring execution to `HookUpdateInput`.
 bool Install() {
-    if (!hook::IsHostExecutable(L"enshrouded.exe")) {
-        return false;
-    }
-
-    uint8_t* textStart = nullptr;
-    size_t textSize = 0;
-    if (!hook::GetTextSection(&textStart, &textSize)) {
-        return false;
-    }
-
-    uint8_t* target = hook::FindPattern(textStart, textSize, kUpdateInputSig, sizeof(kUpdateInputSig));
-    if (!target || static_cast<size_t>((textStart + textSize) - target) < sizeof(kUpdateInputSig) + 4) {
-        return false;
-    }
-
-    g_isInputBlocked = ResolveCallTarget(target + sizeof(kUpdateInputSig));
-
-    void* tramp = nullptr;
-    if (!hook::InstallInlineHook(target, 15, reinterpret_cast<void*>(&HookUpdateInput), &tramp)) {
-        return false;
-    }
-
-    g_origUpdateInput = reinterpret_cast<UpdateInputFn>(tramp);
-    return true;
+    return spec::Install(kSpec);
 }
 
 } // namespace mod::game

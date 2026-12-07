@@ -12,6 +12,7 @@
 
 #include <windows.h>
 #include <dinput.h>
+#include <cmath>
 #include <cstdint>
 #include <cwchar>
 
@@ -47,6 +48,7 @@ struct DiDevice {
 using Di8CreateFn = HRESULT(WINAPI*)(HINSTANCE, DWORD, REFIID, LPVOID*, LPUNKNOWN);
 
 IDirectInput8W* g_pDI = nullptr;
+HWND            g_diHwnd = nullptr;
 ULONGLONG       g_lastEnumTick = 0;
 uint32_t        g_xinputIds[16] = {};
 uint32_t        g_numXinput = 0;
@@ -114,9 +116,10 @@ void CollectXInputVidPids() {
 
 // DirectInput8 EnumDevices callback that selects the first non-XInput gamepad.
 // Skips devices matching `g_xinputIds`, creates the device, sets the 2-axis XY
-// format and background non-exclusive cooperative level, requests [-32767, 32767]
-// range (querying back actual driver bounds), acquires it, and stops enumeration.
-BOOL CALLBACK EnumDevicesCb(LPCDIDEVICEINSTANCEW lpddi, LPVOID pvRef) {
+// format and background non-exclusive cooperative level (using `nullptr` or a
+// private hidden window so System32\dinput8.dll never subclasses the game's main
+// HWND WndProc), requests [-32767, 32767] range, acquires it, and stops enumeration.
+BOOL CALLBACK EnumDevicesCb(LPCDIDEVICEINSTANCEW lpddi, LPVOID) {
     if (g_device.dev) return DIENUM_STOP;
 
     const uint32_t vidPid = lpddi->guidProduct.Data1;
@@ -128,10 +131,21 @@ BOOL CALLBACK EnumDevicesCb(LPCDIDEVICEINSTANCEW lpddi, LPVOID pvRef) {
     if (FAILED(g_pDI->CreateDevice(lpddi->guidInstance, &pDev, nullptr)) || !pDev) {
         return DIENUM_CONTINUE;
     }
-    if (FAILED(pDev->SetDataFormat(&kDataFmtXY)) ||
-        FAILED(pDev->SetCooperativeLevel(static_cast<HWND>(pvRef), DISCL_BACKGROUND | DISCL_NONEXCLUSIVE))) {
+    if (FAILED(pDev->SetDataFormat(&kDataFmtXY))) {
         pDev->Release();
         return DIENUM_CONTINUE;
+    }
+    if (FAILED(pDev->SetCooperativeLevel(nullptr, DISCL_BACKGROUND | DISCL_NONEXCLUSIVE))) {
+        if (!g_diHwnd) {
+            g_diHwnd = CreateWindowExW(
+                0, L"STATIC", L"", WS_POPUP, 0, 0, 0, 0,
+                nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        }
+        if (!g_diHwnd ||
+            FAILED(pDev->SetCooperativeLevel(g_diHwnd, DISCL_BACKGROUND | DISCL_NONEXCLUSIVE))) {
+            pDev->Release();
+            return DIENUM_CONTINUE;
+        }
     }
 
     DIPROPRANGE rng = {
@@ -182,8 +196,7 @@ bool PollLeftStick(float& outX, float& outY) {
     outX = 0.0f;
     outY = 0.0f;
 
-    HWND fgHwnd = GetProcessForegroundWindow();
-    if (!fgHwnd) return false;
+    if (!GetProcessForegroundWindow()) return false;
 
     if (!g_pDI) {
         HMODULE hDi = nullptr;
@@ -211,7 +224,7 @@ bool PollLeftStick(float& outX, float& outY) {
     if (!g_device.dev && (g_lastEnumTick == 0 || (now - g_lastEnumTick) >= 2000u)) {
         g_lastEnumTick = now;
         CollectXInputVidPids();
-        g_pDI->EnumDevices(DI8DEVCLASS_GAMECTRL, EnumDevicesCb, fgHwnd, DIEDFL_ATTACHEDONLY);
+        g_pDI->EnumDevices(DI8DEVCLASS_GAMECTRL, EnumDevicesCb, nullptr, DIEDFL_ATTACHEDONLY);
     }
 
     if (!g_device.dev) return false;
@@ -232,6 +245,17 @@ bool PollLeftStick(float& outX, float& outY) {
     outX = fx;
     outY = fy;
     return (fx != 0.0f || fy != 0.0f);
+}
+
+bool PollLeftStickClamped(float& outX, float& outY) {
+    if (!PollLeftStick(outX, outY)) return false;
+    const float m2 = outX * outX + outY * outY;
+    if (m2 > 1.0f) {
+        const float inv = 1.0f / std::sqrt(m2);
+        outX *= inv;
+        outY *= inv;
+    }
+    return true;
 }
 
 } // namespace mod::directinput

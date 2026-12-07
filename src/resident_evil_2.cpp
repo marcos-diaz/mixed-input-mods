@@ -4,30 +4,12 @@
 // (app.ropeway.InputUnit.update), keeping InputMode in KBM without affecting RStick mouse aim.
 
 #include "headers/game.h"
-#include "headers/gamepad.h"
-#include "headers/hook.h"
+#include "headers/spec.h"
 
 #include <cstdint>
-#include <cstring>
 
 namespace mod::game {
 namespace {
-
-struct ViaVec2 {
-    float x;
-    float y;
-};
-
-// void __fastcall app.ropeway.AnalogStick.update(
-//     void* vmCtx, void* analogStick, ViaVec2* axis, ViaVec2* rawAxis)
-using AnalogStickUpdateFn = void(__fastcall*)(
-    void* vmCtx,
-    void* analogStick,
-    ViaVec2* axis,
-    ViaVec2* rawAxis);
-
-AnalogStickUpdateFn g_origAnalogStickUpdate = nullptr;
-const void*         g_kbLStickRetAddr       = nullptr;
 
 // Unique 32-byte prologue of FUN_141b09af0 (app.ropeway.AnalogStick.update) in re2.exe
 // (.text RVA 0x1B09AF0). First 4 instructions (15 bytes) contain no RIP-relative operands:
@@ -55,76 +37,52 @@ constexpr uint8_t kKbLStickCallSig[] = {
     0xE8
 };
 
-// Resolves a 32-bit RIP-relative call target from the displacement address following 0xE8.
-const uint8_t* ResolveCallTarget(const uint8_t* dispAddr) {
-    int32_t disp = 0;
-    std::memcpy(&disp, dispAddr, sizeof(disp));
-    return dispAddr + 4 + disp;
+// void __fastcall app.ropeway.AnalogStick.update(
+//     void* vmCtx [Arg0], void* analogStick [Arg1], ViaVec2* axis [Arg2], ViaVec2* rawAxis [Arg3])
+constexpr spec::GameSpec MakeSpec() {
+    using namespace spec;
+    GameSpec s{};
+    s.exeName = L"re2.exe";
+
+    s.symbolCount = 4;
+    s.symbols[0].kind         = SymKind::Pattern;
+    s.symbols[0].pat          = kAnalogStickUpdateSig;
+    s.symbols[0].patLen       = sizeof(kAnalogStickUpdateSig);
+
+    s.symbols[1].kind         = SymKind::Pattern;
+    s.symbols[1].pat          = kKbLStickCallSig;
+    s.symbols[1].patLen       = sizeof(kKbLStickCallSig);
+    s.symbols[1].minTailBytes = 4;
+
+    s.symbols[2].kind    = SymKind::Rel32From;  // resolved call target
+    s.symbols[2].baseSym = 1;
+    s.symbols[2].offset  = sizeof(kKbLStickCallSig);
+
+    s.symbols[3].kind    = SymKind::OffsetFrom; // return address right after `call rel32`
+    s.symbols[3].baseSym = 1;
+    s.symbols[3].offset  = sizeof(kKbLStickCallSig) + 4;
+
+    s.assertCount = 1;
+    s.asserts[0]  = { AssertKind::Equal, 2, 0 }; // call target == AnalogStick.update
+
+    s.hookCount = 1;
+    s.hooks[0].kind        = HookKind::InlinePre;
+    s.hooks[0].targetSym   = 0;
+    s.hooks[0].patchLen    = 15;
+    s.hooks[0].filter      = { Loc::RetAddr, true, 3, 0, false }; // return address == KBM LStick site
+    s.hooks[0].nonNullArgs = (1u << 2) | (1u << 3);               // axis && rawAxis
+    s.hooks[0].writeCount  = 2;
+    s.hooks[0].writes[0]   = { WriteOp::Kind::SetArgPtr, Loc::Arg2, 0, ValSrc::StickVec2A, 0 };
+    s.hooks[0].writes[1]   = { WriteOp::Kind::SetArgPtr, Loc::Arg3, 0, ValSrc::StickVec2B, 0 };
+    return s;
 }
 
-// Detour for app.ropeway.AnalogStick.update (FUN_141b09af0).
-// Checks the return address to filter exclusively for InputUnit.update's KBM LStick call;
-// when the DirectInput left stick is deflected, substitutes `(stickX, stickY)` (+Right, +Forward)
-// so AnalogStick computes continuous Angle, Magnitude, and Power while InputMode stays on KBM.
-void __fastcall HookAnalogStickUpdate(
-    void* vmCtx,
-    void* analogStick,
-    ViaVec2* axis,
-    ViaVec2* rawAxis) {
-    if (__builtin_return_address(0) == g_kbLStickRetAddr && axis && rawAxis) {
-        float stickX = 0.0f, stickY = 0.0f;
-        if (directinput::PollLeftStick(stickX, stickY)) {
-            ViaVec2 newAxis{ stickX, stickY };
-            ViaVec2 newRawAxis{ stickX, stickY };
-            g_origAnalogStickUpdate(vmCtx, analogStick, &newAxis, &newRawAxis);
-            return;
-        }
-    }
-
-    g_origAnalogStickUpdate(vmCtx, analogStick, axis, rawAxis);
-}
+constexpr spec::GameSpec kSpec = MakeSpec();
 
 } // namespace
 
-// Installs the Resident Evil 2 Remake MKB movement-stick hook during DLL startup.
-// Verifies the host executable is `re2.exe`, locates its `.text` section, scans for
-// FUN_141b09af0 and the KBM LStick call site in FUN_141bd9700, validates the call target,
-// and installs a 15-byte inline trampoline detouring execution to `HookAnalogStickUpdate`.
 bool Install() {
-    if (!hook::IsHostExecutable(L"re2.exe")) {
-        return false;
-    }
-
-    uint8_t* textStart = nullptr;
-    size_t textSize = 0;
-    if (!hook::GetTextSection(&textStart, &textSize)) {
-        return false;
-    }
-
-    uint8_t* target = hook::FindPattern(
-        textStart, textSize, kAnalogStickUpdateSig, sizeof(kAnalogStickUpdateSig));
-    uint8_t* kbCallMatch = hook::FindPattern(
-        textStart, textSize, kKbLStickCallSig, sizeof(kKbLStickCallSig));
-    if (!target || !kbCallMatch ||
-        static_cast<size_t>((textStart + textSize) - kbCallMatch) < sizeof(kKbLStickCallSig) + 4) {
-        return false;
-    }
-
-    const uint8_t* callDisp = kbCallMatch + sizeof(kKbLStickCallSig);
-    if (ResolveCallTarget(callDisp) != target) {
-        return false;
-    }
-
-    g_kbLStickRetAddr = callDisp + 4;
-
-    void* tramp = nullptr;
-    if (!hook::InstallInlineHook(
-            target, 15, reinterpret_cast<void*>(&HookAnalogStickUpdate), &tramp)) {
-        return false;
-    }
-
-    g_origAnalogStickUpdate = reinterpret_cast<AnalogStickUpdateFn>(tramp);
-    return true;
+    return spec::Install(kSpec);
 }
 
 } // namespace mod::game
