@@ -1,6 +1,6 @@
 # Mixed Input mods
 
-_A reusable toolkit for achieving Mixed Input, by forcing analog character movement from a DirectInput gamepad, while the game stays in KBM mode_
+_A reusable toolkit for achieving Mixed Input, by forcing analog character movement from a DirectInput gamepad, while leaving mouse input untouched, and the game UI/HUD stays in KBM mode._
 
 ## Supported Games
 
@@ -33,23 +33,27 @@ DirectInput is used because most games ignore it, so there is no need to mess wi
 Most games have a `move(float x, float y)` function or equivalent, that is eventually called when using a gamepad or a keyboard.
 
 ```
-                   +-------------------+                            +--------------------+
-Xinput gamepad --> |                   | --> move(0.75f, 0,25f) --> |                    |
-                   | Input/UI switcher |                            | Character movement |
-Keyboard --------> |                   | --> move(0.0f, 1.0f) ----> |                    |
-                   +-------------------+                            +--------------------+
+                    +-------------------+                            +-----------+
+Mouse ------------> |                   | --> look(0.10f, 0.20f) --> |           |
+                    |                   |                            |           |
+Xinput gamepad ---> | Input/UI switcher | --> move(0.75f, 0,25f) --> | Character |
+                    |                   |                            |           |
+Keyboard ---------> |                   | --> move(0.0f, 1.0f) ----> |           |
+                    +-------------------+                            +-----------+
 ```
 
 
 This mod calls the move function with analog values from a DirectInput gamepad, but in a way the game thinks the input is still coming from a keyboard.
 ```
-                   +-------------------+                            +--------------------+
-Xinput gamepad --X |                   |                            |                    |
-                   | Input/UI switcher |                            | Character movement |
-Keyboard --------> |                   | --> move(0.75f, 0,25f) --> |                    |
-                   +-------------------+      ^                     +--------------------+
-                                              |
-DirectInput gamepad --------------------------+
+                    +-------------------+                            +-----------+
+Mouse ------------> |                   | --> look(0.10f, 0.20f) --> |           |
+                    |                   |                            |           |
+Xinput gamepad --X  | Input/UI switcher |                            | Character |
+                    |                   |                            |           |
+Keyboard ---------> |                   | --> move(0.75f, 0,25f) --> |           |
+                    +-------------------+      ^                     +-----------+
+                                               |
+DirectInput gamepad ---------------------------+
 ```
 
 ## Limitations
