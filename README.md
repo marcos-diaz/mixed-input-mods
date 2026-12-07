@@ -1,21 +1,21 @@
 # Mixed Input mods
 
-_A reusable toolkit for achieving analog character movement, while the game stays in KBM mode_
+_A reusable toolkit for achieving Mixed Input, by forcing analog character movement from a DirectInput gamepad, while the game stays in KBM mode_
 
 ## Supported Games
 
 | Title | Engine | Hook method | Steam App ID | Steam Build ID | Last tested |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | Dead Space (2023) | Frostbite | `dinput8.dll` | `1693980` | [10602756](https://steamdb.info/app/1693980/patchnotes/) | Nov 2026 |
-| DUSK | Unity | `version.dll` | `519860` | [18105507](https://steamdb.info/app/519860/patchnotes/) | Dec 2026 |
+| Dusk | Unity | `version.dll` | `519860` | [18105507](https://steamdb.info/app/519860/patchnotes/) | Dec 2026 |
 | Dying Light 2 | C-Engine | `version.dll` | `534380` | [26889205](https://steamdb.info/app/534380/patchnotes/) | Dec 2026 |
 | Enshrouded | Holistic | `dinput8.dll` | `1203620` | [27063612](https://steamdb.info/app/1203620/patchnotes/) | Dec 2026 |
 | Horizon Forbidden West | Decima | `version.dll` | `2420110` | [14835813](https://steamdb.info/app/2420110/patchnotes/) | Nov 2026 |
 | Horizon Zero Dawn | Decima | `version.dll` | `2561580` | [17237254](https://steamdb.info/app/2561580/patchnotes/) | Dec 2026 |
 | Pragmata | RE Engine | `REFramework` | `3357650` | [24543093](https://steamdb.info/app/3357650/patchnotes/) | Dec 2026 |
 | Resident Evil 2 (2019) | RE Engine | `version.dll` | `883710` | [11636119](https://steamdb.info/app/883710/patchnotes/) | Dec 2026 |
-| Roboquest | Unreal Engine 4 | `version.dll` | `692890` | [22092854](https://steamdb.info/app/692890/patchnotes/) | Dec 2026 |
-| The Witcher 3: Wild Hunt | REDengine | `dinput8.dll` | `292030` | [26940956](https://steamdb.info/app/292030/patchnotes/) | Nov 2026 |
+| Roboquest | Unreal Engine | `version.dll` | `692890` | [22092854](https://steamdb.info/app/692890/patchnotes/) | Dec 2026 |
+| The Witcher 3 | REDengine | `dinput8.dll` | `292030` | [26940956](https://steamdb.info/app/292030/patchnotes/) | Nov 2026 |
 | White Knuckle | Unity | `version.dll` | `3195790` | [27166601](https://steamdb.info/app/3195790/patchnotes/) | Dec 2026 |
 
 ## Intro
@@ -86,16 +86,21 @@ DirectInput gamepad --------------------------+
 
 ## Legal
 
+- This project is non-profit and is not intended for commercial use or financial gain. It is provided for educational, informational, entertainment, and personal use only.
 - This software was developed using legally acquired software and requires a valid, legally obtained Steam copy of the base game to function.
 - This software operates alongside the original game files at runtime. It does not modify, patch, or redistribute any proprietary game executables or copyrighted assets.
 - No digital rights management (DRM), anti-tamper, or copy-protection mechanisms were broken, bypassed, or circumvented during the development of this software, nor does this tool bypass such protections at runtime.
-- Analysis of the original game executables was strictly limited to input-handling logic for the sole purpose of achieving better interoperability with external hardware and software.
+- Analysis of the original game executables is strictly limited to input-handling logic for the sole purpose of achieving better interoperability with external hardware and software.
 - This software is provided 'as is' without warranty of any kind, express or implied, including but not limited to the warranties of merchantability, fitness for a particular purpose, and noninfringement. In no event shall the authors be liable for any claim, damages, or other liability arising from its use.
 
 ## Slop warning
 
-This piece of software was created with generative AI, but was reviewed and cleaned up by a human (me). I tried my best to check the AI is not doing anything crazy or dangerous, but there are many magic numbers/structs that I could not validate myself, and I had to trust not to be hallucinated.
+This piece of garbage software was created with generative AI (obviously) and I'm sorry.
 
-Lot of bloat was removed, the code it is now about 20% of what it was originally, but removing the remaining bloat becomes exponentially more tedious.
+I review and clean up all code, trying my best to check the AI is not doing anything crazy or dangerous, but there are many magic numbers/structs that I could not validate myself, and overall mystery code that I had to trust not to be hallucinated.
+
+There is an effort to maintain bloat to the minimum, but removing all bloat becomes exponentially more tedious.
 
 I don't claim authorship of this code, credit belongs to the open-source community whose code was ingested by AI models without attribution or respect for their original software licenses.
+
+I'm not sure if I will maintain this statistical regurgitation long term, so game updates and new games' support may never come, if you (or your pet AI) read this in the future, I only hope this garbage is somewhat useful to you.
