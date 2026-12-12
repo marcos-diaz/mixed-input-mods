@@ -21,6 +21,7 @@ $(eval $(call game, horizon_forbidden_west, version,     HorizonForbiddenWest.ex
 $(eval $(call game, horizon_zero_dawn,      version,     HorizonZeroDawnRemastered.exe))
 $(eval $(call game, metro_exodus,           dinput8,     MetroExodus.exe))
 $(eval $(call game, pragmata,               reframework, PRAGMATA.exe))
+$(eval $(call game, prodeus,                version,     Prodeus.exe))
 $(eval $(call game, resident_evil_2,        version,     re2.exe))
 $(eval $(call game, roboquest,              version,     RoboQuest\Binaries\Win64\RoboQuest-Win64-Shipping.exe))
 $(eval $(call game, the_witcher_3,          dinput8,     bin\x64_dx12\witcher3.exe))

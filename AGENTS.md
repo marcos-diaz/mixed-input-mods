@@ -25,11 +25,11 @@ This guide helps coding agents add analog DirectInput left-stick movement suppor
 | `src/headers/gamepad.h` | Declares `mod::directinput::PollLeftStick` and `PollLeftStickClamped` (unit-circle clamp). |
 | `src/headers/hook.h` | Declares PE/scanning/patching helpers (`IsHostExecutable`, `GetModuleSection`, `GetTextSection`, `GetCodeSection`, `IsReadableRegion`, `FindPattern`, `FindPatternSafe`, `FindPatternMasked`, `ResolveRel32`/`ResolveRel32As`, `WriteAbsJmp`, `PatchAbsJmp`, `InstallInlineHook`, `PatchPointerSlot`). |
 | `src/headers/proxy.h` | Shared x86_64 forwarding-proxy generator (`MOD_DEFINE_DLL_PROXY`) for `System32` proxy DLLs. |
-| `src/headers/unity.h` | Declares `mod::unity` (`MonoApi`, `MonoHookSpec`, `FindMonoInvokeSlot`, `InstallMonoInvokeHook`) for Unity Mono games. |
+| `src/headers/unity.h` | Declares `mod::unity` (`Runtime`, `RuntimeApi`/`MonoApi`, `HookSpec`/`MonoHookSpec`, `FindInvokeSlot`, `InstallInvokeHook`) for Unity Mono and IL2CPP games. |
 | `src/lib/dllmain.cpp` | `DllMain` calling `mod::game::Install()` on `DLL_PROCESS_ATTACH` (linked into `dinput8`, `version`, and `winmm` builds). |
 | `src/lib/gamepad.cpp` | DirectInput8 device discovery (excludes XInput via RawInput `IG_` VID/PID), window-focus gating, and normalized stick polling. |
 | `src/lib/hook.cpp` | PE section lookup, exact/masked/safe scanning, `rel32` resolution, pointer-slot swaps, and x64 inline trampoline installation. |
-| `src/lib/unity.cpp` | Shared Unity Mono bootstrap: `UnityPlayer.dll` `mono_runtime_invoke` slot finder, `mono-2.0-bdwgc.dll` C API loader, deferred assembly-reflection worker, and atomic slot swap. |
+| `src/lib/unity.cpp` | Shared Unity Mono / IL2CPP bootstrap: `UnityPlayer.dll` `*_runtime_invoke` slot finder, `mono-2.0-bdwgc.dll` / `GameAssembly.dll` C API loader, deferred assembly-reflection worker, and atomic slot swap. |
 | `src/lib/dinput8.{cpp,def}` | Transparent forwarding proxy for all 6 `System32\dinput8.dll` exports. |
 | `src/lib/version.{cpp,def}` | Transparent forwarding proxy for all 17 `System32\version.dll` exports. |
 | `src/lib/winmm.{cpp,def}` | Transparent forwarding proxy for all 180 `System32\winmm.dll` exports. |
@@ -48,7 +48,7 @@ This guide helps coding agents add analog DirectInput left-stick movement suppor
 
 ### Loader-Lock & Static-Linking Constraints
 - For `dinput8`, `version`, and `winmm` builds, `mod::game::Install()` executes inside `DllMain(DLL_PROCESS_ATTACH)` under the Windows loader lock. Keep `Install()` strictly limited to inspecting already-mapped host memory (`GetModuleHandleW`, `GetModuleFileNameW`, `FindPattern`, `VirtualProtect`, `VirtualAlloc`, `FlushInstructionCache`). Never call `LoadLibrary`, `PollLeftStick`, COM, or blocking waits inside `DllMain`.
-- If runtime metadata or code is initialized after `DllMain`, spawn a background retry worker with Win32 `CreateThread` (see `src/pragmata.cpp`, `src/dying_light_2.cpp`), use `mod::unity::InstallMonoInvokeHook` for Unity Mono games, or use the `reframework` target.
+- If runtime metadata or code is initialized after `DllMain`, spawn a background retry worker with Win32 `CreateThread` (see `src/pragmata.cpp`, `src/dying_light_2.cpp`), use `mod::unity::InstallInvokeHook` for Unity Mono / IL2CPP games, or use the `reframework` target.
 - Use Win32 primitives (`CreateThread`, `Sleep`, `Interlocked*`) instead of `<thread>`/`<mutex>` so the DLL stays statically self-contained and passes `make verify` (zero `libgcc`, `libstdc++`, `winpthread`, or `mcfgthread` DLL imports).
 
 ---
@@ -104,8 +104,9 @@ Before finalizing `src/<game_id>.cpp`, verify every item:
    - Use lowercase `snake_case` for `<game_id>` (e.g., `dead_space`, `resident_evil_2`).
    - Start the file with a brief 2–4 line header comment naming the game, executable, engine, hooked function(s), and mechanism.
    - Keep all internals in `namespace mod::game { namespace { ... } }` and expose only `bool mod::game::Install()`.
-   - Include `"headers/game.h"`, `"headers/gamepad.h"`, and `"headers/hook.h"` (and `"headers/unity.h"` for Unity Mono games). If including `<windows.h>`, define `_WIN32_WINNT 0x0601` and `WIN32_LEAN_AND_MEAN` first.
+   - Include `"headers/game.h"`, `"headers/gamepad.h"`, and `"headers/hook.h"` (and `"headers/unity.h"` for Unity Mono / IL2CPP games). If including `<windows.h>`, define `_WIN32_WINNT 0x0601` and `WIN32_LEAN_AND_MEAN` first.
    - Use typed `__fastcall` detours with `mod::hook::InstallInlineHook`, `mod::hook::PatchPointerSlot`, or `mod::hook::PatchAbsJmp`.
+   - **Granular one-line comments** (see `src/control.cpp` as the reference style): add concise one-line `//` comments on function-pointer typedefs, globals, magic offsets/IDs, every helper/detour/entrypoint, and each logical step inside functions (guards, pattern scans, `rel32` decodes, pointer-chain hops, and patch calls) explaining *what* and *why* without verbose multi-paragraph prose.
 
 2. **Register in `Makefile`**
    - Add one line to the `# Game registry` section (keep alphabetical order by `<game_id>`):

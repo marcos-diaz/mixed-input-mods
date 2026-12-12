@@ -15,6 +15,7 @@ _A reusable toolkit for achieving Mixed Input, by forcing analog character movem
 | Horizon Zero Dawn | Decima | `version.dll` | [17237254](https://steamdb.info/app/2561580/patchnotes/) | Dec 2026 |
 | Metro Exodus | 4A Engine | `dinput8.dll` | [6544595](https://steamdb.info/app/412020/patchnotes/) | Dec 2026 |
 | Pragmata | RE Engine | `REFramework` | [24543093](https://steamdb.info/app/3357650/patchnotes/) | Dec 2026 |
+| Prodeus | Unity | `version.dll` | [9679369](https://steamdb.info/app/964800/patchnotes/) | Dec 2026 |
 | Resident Evil 2 (2019) | RE Engine | `version.dll` | [11636119](https://steamdb.info/app/883710/patchnotes/) | Dec 2026 |
 | Roboquest | Unreal Engine | `version.dll` | [22092854](https://steamdb.info/app/692890/patchnotes/) | Dec 2026 |
 | The Witcher 3 | REDengine | `dinput8.dll` | [26940956](https://steamdb.info/app/292030/patchnotes/) | Nov 2026 |
