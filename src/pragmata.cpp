@@ -3,13 +3,25 @@
 // (FUN_144fe0640) after TDB initialization — modifying zero bytes of `.xcode` — to inject
 // DirectInput left-stick X/Y floats while keeping HID input/UI mode on Keyboard/Mouse.
 
-#include "headers/game.h"
-#include "headers/spec.h"
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0601
+#endif
+#define WIN32_LEAN_AND_MEAN
 
+#include "headers/game.h"
+#include "headers/gamepad.h"
+#include "headers/hook.h"
+
+#include <windows.h>
 #include <cstdint>
+#include <cstring>
 
 namespace mod::game {
 namespace {
+
+using GetValueFn = void*(__fastcall*)(void* out, void* vmCtx, void* self, void* device);
+
+GetValueFn g_origGetValue = nullptr;
 
 // Unique 28-byte sequence in FUN_140c10900 (.xcode RVA 0xC10B86) ending on
 // `cmp rax, [rip+disp32]` (48 3B 05) referencing `_DAT_14b94cd50`, the runtime
@@ -32,61 +44,74 @@ constexpr uint8_t kGetValueSig[] = {
     0x49, 0x89, 0xCC
 };
 
-// ViaVec2* __fastcall KeyboardKeyVec2Element.getValue(
-//     ViaVec2* out [Arg0], void* vmCtx [Arg1], void* self [Arg2], void* device [Arg3])
-constexpr spec::GameSpec MakeSpec() {
-    using namespace spec;
-    GameSpec s{};
-    s.exeName      = L"PRAGMATA.exe";
-    s.deferred     = true;
-    s.retryDelayMs = 50;
-    s.maxRetries   = 2400;
+void* __fastcall HookGetValue(void* out, void* vmCtx, void* self, void* device) {
+    void* ret = g_origGetValue(out, vmCtx, self, device);
 
-    s.symbolCount = 4;
-    s.symbols[0].kind         = SymKind::Pattern;
-    s.symbols[0].sectionName  = ".xcode";
-    s.symbols[0].pat          = kTypeDefRefSig;
-    s.symbols[0].patLen       = sizeof(kTypeDefRefSig);
-    s.symbols[0].safeScan     = true;
-    s.symbols[0].minTailBytes = 4;
+    float sx = 0.0f, sy = 0.0f;
+    if (ret && self && directinput::PollLeftStick(sx, sy)) {
+        float scale = 1.0f;
+        std::memcpy(&scale, static_cast<const uint8_t*>(self) + 0x18, sizeof(scale));
+        auto* xy = static_cast<float*>(ret);
+        xy[0] = sx * scale;
+        xy[1] = sy * scale;
+    }
 
-    s.symbols[1].kind    = SymKind::Rel32From; // _DAT_14b94cd50 (RETypeDefinition**)
-    s.symbols[1].baseSym = 0;
-    s.symbols[1].offset  = sizeof(kTypeDefRefSig);
-
-    s.symbols[2].kind        = SymKind::Pattern; // origGetValue
-    s.symbols[2].sectionName = ".xcode";
-    s.symbols[2].pat         = kGetValueSig;
-    s.symbols[2].patLen      = sizeof(kGetValueSig);
-    s.symbols[2].safeScan    = true;
-
-    s.symbols[3].kind         = SymKind::DerefChain; // *(*typeDefSlot + 0x40) + 0x78 (vtable slot)
-    s.symbols[3].baseSym      = 1;
-    s.symbols[3].derefCount   = 2;
-    s.symbols[3].derefOffs[0] = 0x00;
-    s.symbols[3].derefOffs[1] = 0x40;
-    s.symbols[3].offset       = 0x78;
-
-    s.assertCount = 1;
-    s.asserts[0]  = { AssertKind::DerefEqual, 3, 2 }; // *vtableSlot == origGetValue
-
-    s.hookCount = 1;
-    s.hooks[0].kind        = HookKind::PointerSlotPost;
-    s.hooks[0].targetSym   = 3;
-    s.hooks[0].expectedSym = 2;
-    s.hooks[0].scale       = { true, Loc::Arg2, 0x18 }; // *(float*)(self + 0x18)
-    s.hooks[0].writeCount  = 2;
-    s.hooks[0].writes[0]   = { WriteOp::Kind::StoreF32, Loc::RetVal, 0x0, ValSrc::StickX, 0 };
-    s.hooks[0].writes[1]   = { WriteOp::Kind::StoreF32, Loc::RetVal, 0x4, ValSrc::StickY, 0 };
-    return s;
+    return ret;
 }
 
-constexpr spec::GameSpec kSpec = MakeSpec();
+DWORD WINAPI InstallWorker(LPVOID) {
+    uint8_t* typeDefSlot = nullptr;
+    uint8_t* origGetVal  = nullptr;
+
+    for (uint32_t attempt = 0; attempt < 2400; ++attempt) {
+        if (!typeDefSlot || !origGetVal) {
+            uint8_t* codeStart = nullptr;
+            size_t   codeSize  = 0;
+            if (hook::GetCodeSection(&codeStart, &codeSize)) {
+                if (!typeDefSlot) {
+                    if (uint8_t* hit = hook::FindPatternSafe(
+                            codeStart, codeSize, kTypeDefRefSig, sizeof(kTypeDefRefSig));
+                        hit && static_cast<size_t>((codeStart + codeSize) - hit) >=
+                                   sizeof(kTypeDefRefSig) + 4) {
+                        typeDefSlot = hook::ResolveRel32(hit + sizeof(kTypeDefRefSig));
+                    }
+                }
+                if (!origGetVal) {
+                    origGetVal = hook::FindPatternSafe(
+                        codeStart, codeSize, kGetValueSig, sizeof(kGetValueSig));
+                }
+            }
+        }
+
+        if (typeDefSlot && origGetVal && hook::IsReadableRegion(typeDefSlot, sizeof(void*))) {
+            auto* typeDef = *reinterpret_cast<uint8_t* const*>(typeDefSlot);
+            if (typeDef && hook::IsReadableRegion(typeDef + 0x40, sizeof(void*))) {
+                auto* vtable = *reinterpret_cast<uint8_t* const*>(typeDef + 0x40);
+                if (vtable && hook::IsReadableRegion(vtable + 0x78, sizeof(void*))) {
+                    auto* slot = reinterpret_cast<void* volatile*>(vtable + 0x78);
+                    if (*slot == origGetVal) {
+                        g_origGetValue = reinterpret_cast<GetValueFn>(origGetVal);
+                        hook::PatchPointerSlot(
+                            slot, origGetVal, reinterpret_cast<void*>(&HookGetValue));
+                        return 0;
+                    }
+                }
+            }
+        }
+        Sleep(50);
+    }
+    return 0;
+}
 
 } // namespace
 
 bool Install() {
-    return spec::Install(kSpec);
+    if (!hook::IsHostExecutable(L"PRAGMATA.exe")) return false;
+
+    HANDLE hThread = CreateThread(nullptr, 0, &InstallWorker, nullptr, 0, nullptr);
+    if (!hThread) return false;
+    CloseHandle(hThread);
+    return true;
 }
 
 } // namespace mod::game

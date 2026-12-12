@@ -3,11 +3,6 @@
 // detaches any Rewired joysticks from Player 0 (keeping HUD/glyphs/camera in KBM mode) and injects
 // analog DirectInput left-stick `(x, y)` into the `"Move"` `InputManager.VectorInput` after
 // `UpdateInputs()` while gating on active gameplay, pause, loading, cutscene, and input-lock flags.
-//
-// Why this game does not use `mod::spec::GameSpec`: White Knuckle's gameplay and Rewired input
-// scripts live as C# IL bytecode JIT-compiled by Mono at runtime rather than static native x64
-// functions, so hooking requires `mod::unity` Mono reflection, managed Rewired joystick detachment,
-// and managed `List<VectorInput>` traversal.
 
 #include "headers/game.h"
 #include "headers/gamepad.h"
@@ -44,12 +39,9 @@ struct {
 void*    g_lastControllers = nullptr;
 uint32_t g_detachTick      = 0;
 
-/// Detaches any Rewired joysticks assigned to Player 0 and disables controller auto-assignment so
-/// `InputManager.IsGamepad()` stays false (preserving KBM HUD/glyphs and mouse camera) even when a
-/// DirectInput gamepad is connected or hot-plugged.
-///
-/// Why this cannot be pure `GameSpec`: invokes managed Rewired C# methods via `mono_runtime_invoke`
-/// on a runtime-reflected `Rewired.Player+ControllerHelper` object.
+// Detaches any Rewired joysticks assigned to Player 0 and disables controller auto-assignment so
+// `InputManager.IsGamepad()` stays false (preserving KBM HUD/glyphs and mouse camera) even when a
+// DirectInput gamepad is connected or hot-plugged.
 void EnsureRewiredKbmOnly(uint8_t* inputMgr) {
     auto* player = *reinterpret_cast<uint8_t**>(inputMgr + g_off.imPlayer);
     if (!player) return;
@@ -85,12 +77,8 @@ void EnsureRewiredKbmOnly(uint8_t* inputMgr) {
     }
 }
 
-/// Returns true only during active gameplay when menus, pause, loading, cutscenes, and input/move
-/// locks are all inactive (checked against `CL_GameManager.gMan` and `ENT_Player`).
-///
-/// Why this cannot be pure `GameSpec`: reads a Mono static field (`CL_GameManager::gMan`) via
-/// `mono_field_static_get_value` and checks Unity `Object.m_CachedPtr` + managed boolean fields
-/// whose offsets are resolved through Mono reflection at runtime.
+// Returns true only during active gameplay when menus, pause, loading, cutscenes, and input/move
+// locks are all inactive (checked against `CL_GameManager.gMan` and `ENT_Player`).
 bool CanInjectGameplayMove() {
     uint8_t* gMan = nullptr;
     g_mono.fieldStaticGetValue(g_gmVtable, g_gmInstanceFld, &gMan);
@@ -109,11 +97,7 @@ bool CanInjectGameplayMove() {
     return true;
 }
 
-/// Writes `(sx, sy)` into the `"Move"` entry of `InputManager.vectorInputs` (`List<VectorInput>`).
-///
-/// Why this cannot be pure `GameSpec`: traverses a managed generic `List<VectorInput>` using
-/// runtime-reflected `_items`/`_size` offsets, Mono array addressing, and UTF-16 `MonoString`
-/// comparison.
+// Writes `(sx, sy)` into the `"Move"` entry of `InputManager.vectorInputs` (`List<VectorInput>`).
 void InjectMoveVector(uint8_t* inputMgr, float sx, float sy) {
     auto* list = *reinterpret_cast<uint8_t**>(inputMgr + g_off.imVecInputs);
     if (!list) return;
@@ -145,11 +129,7 @@ void InjectMoveVector(uint8_t* inputMgr, float sx, float sy) {
     }
 }
 
-/// Detour for UnityPlayer.dll's `mono_runtime_invoke` global slot intercepting `InputManager::Update`.
-///
-/// Why this cannot be pure `GameSpec`: filters by Mono `MethodInfo*`, runs a pre-call Rewired
-/// joystick-detach pass before `UpdateInputs()`, and runs a post-call managed `List<VectorInput>`
-/// injection pass after `UpdateInputs()` returns.
+// Detour for UnityPlayer.dll's `mono_runtime_invoke` global slot intercepting `InputManager::Update`.
 void* __fastcall HookMonoInvoke(void* method, void* obj, void** params, void** exc) {
     if (method != g_imUpdate || !obj) {
         return g_origMonoInvoke(method, obj, params, exc);
@@ -166,11 +146,8 @@ void* __fastcall HookMonoInvoke(void* method, void* obj, void** params, void** e
     return ret;
 }
 
-/// Reflects `InputManager`, `CL_GameManager`, `ENT_Player`, and `Rewired.Player+ControllerHelper`
-/// metadata from `Assembly-CSharp` and `Rewired_Core` once Mono finishes loading.
-///
-/// Why this cannot be pure `GameSpec`: C# methods are JIT-compiled and managed field offsets are
-/// only available at runtime via Mono metadata reflection.
+// Reflects `InputManager`, `CL_GameManager`, `ENT_Player`, and `Rewired.Player+ControllerHelper`
+// metadata from `Assembly-CSharp` and `Rewired_Core` once Mono finishes loading.
 bool ResolveMono(const unity::MonoApi& mono, void* domain, void* const* images) {
     if (!mono.classVtable || !mono.fieldStaticGetValue || !mono.objectGetClass ||
         !mono.objectUnbox || !mono.arrayAddrWithSize || !mono.stringLength || !mono.stringChars) {
@@ -216,10 +193,7 @@ bool ResolveMono(const unity::MonoApi& mono, void* domain, void* const* images) 
 
 } // namespace
 
-/// Installs the deferred `mod::unity` `mono_runtime_invoke` hook for White Knuckle.
-///
-/// Why this cannot be pure `GameSpec`: delegates to `mod::unity::InstallMonoInvokeHook` for
-/// UnityPlayer `.rdata`-to-`.text` xref scanning and Mono runtime reflection.
+// Installs the deferred `mod::unity` `mono_runtime_invoke` hook for White Knuckle.
 bool Install() {
     if (!hook::IsHostExecutable(L"White Knuckle.exe")) return false;
 

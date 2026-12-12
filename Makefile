@@ -2,7 +2,7 @@ CXX      := x86_64-w64-mingw32-g++
 CXXFLAGS := -std=c++17 -O2 -Wall -Wextra -D_WIN32_WINNT=0x0601 -DUNICODE -D_UNICODE
 LDFLAGS  := -static -static-libgcc -static-libstdc++ -Wl,--enable-stdcall-fixup -s -luser32 -ldxguid
 
-COMMON  := src/lib/dllmain.cpp src/lib/hook.cpp src/lib/spec.cpp src/lib/gamepad.cpp src/lib/unity.cpp
+COMMON  := src/lib/dllmain.cpp src/lib/hook.cpp src/lib/gamepad.cpp src/lib/unity.cpp
 HEADERS := $(wildcard src/headers/*.h)
 
 # Game registry: $(call game, <id>, <dinput8|version|winmm|reframework>, <exe>)
@@ -74,8 +74,8 @@ build/%/winmm.dll: src/%.cpp $(COMMON) src/lib/winmm.cpp src/lib/winmm.def $(HEA
 	$(CXX) $(CXXFLAGS) -shared $(COMMON) src/lib/winmm.cpp $< src/lib/winmm.def $(LDFLAGS) -o $@
 	$(file >$(@D)/install.txt,$(INSTALL_TXT))
 
-build/%/mixed_input.dll: src/%.cpp src/lib/hook.cpp src/lib/spec.cpp src/lib/gamepad.cpp src/lib/reframework.cpp $(HEADERS) | build/%
-	$(CXX) $(CXXFLAGS) -shared src/lib/hook.cpp src/lib/spec.cpp src/lib/gamepad.cpp src/lib/reframework.cpp $< $(LDFLAGS) -o $@
+build/%/mixed_input.dll: src/%.cpp src/lib/hook.cpp src/lib/gamepad.cpp src/lib/reframework.cpp $(HEADERS) | build/%
+	$(CXX) $(CXXFLAGS) -shared src/lib/hook.cpp src/lib/gamepad.cpp src/lib/reframework.cpp $< $(LDFLAGS) -o $@
 	$(file >$(@D)/install.txt,$(INSTALL_TXT))
 
 install:

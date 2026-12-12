@@ -2,11 +2,6 @@
 // Hooks UnityPlayer.dll scripting_add_internal_call to zero native "joystick*" Input icalls
 // (preventing camera/movement drift and HUD mode switching) and inject padInput during
 // MyControllerScript::Update, plus swaps UnityPlayer's mono_runtime_invoke slot for FixedUpdate.
-//
-// Why this game does not use `mod::spec::GameSpec`: DUSK's gameplay scripts live as C# IL
-// bytecode JIT-compiled by Mono at runtime rather than static native x64 functions, so hooking
-// requires `mod::unity` Mono reflection, Unity icall string-dispatch wrapping, a before+after
-// sandwich around FixedUpdate, and a two-hook Update <-> GetKeyInt handoff.
 
 #include "headers/game.h"
 #include "headers/gamepad.h"
@@ -60,12 +55,9 @@ constexpr int16_t kAddIcallSig[] = {
     0x48, 0x8B, 0xE9, 0x76
 };
 
-/// Checks whether a managed MonoString starts with `"joystick"`.
-/// MonoString layout on x64 (verified via mono_string_length / mono_string_chars):
-///   +0x10: int32_t length, +0x14: UTF-16LE chars[].
-///
-/// Why this cannot be pure `GameSpec`: `GameSpec` filters only compare 32/64-bit scalars or
-/// addresses, not managed runtime UTF-16 string headers/prefixes.
+// Checks whether a managed MonoString starts with `"joystick"`.
+// MonoString layout on x64 (verified via mono_string_length / mono_string_chars):
+//   +0x10: int32_t length, +0x14: UTF-16LE chars[].
 bool IsJoystickMonoString(void* monoStr) {
     if (!monoStr) return false;
     const auto* p = static_cast<const uint8_t*>(monoStr);
@@ -73,12 +65,8 @@ bool IsJoystickMonoString(void* monoStr) {
     return len >= 8 && std::memcmp(p + 0x14, L"joystick", 16) == 0;
 }
 
-/// First GetKeyInt call inside MyControllerScript::Update runs right after padInput reset (IL_011E)
-/// and before SuperHot, crouch-slide, and headbob checks.
-///
-/// Why this cannot be pure `GameSpec`: consumes cross-hook state (`g_updTarget`, `g_updX`, `g_updY`)
-/// staged by `HookMonoInvoke` so `padInput` is injected mid-method after Update's reset, and is
-/// installed dynamically via `HookAddIcall` rather than a static PE signature.
+// First GetKeyInt call inside MyControllerScript::Update runs right after padInput reset (IL_011E)
+// and before SuperHot, crouch-slide, and headbob checks.
 uint8_t __fastcall HookGetKeyInt(int32_t keyCode) {
     if (g_updTarget) {
         auto* pad = reinterpret_cast<float*>(g_updTarget + g_off.mcPad);
@@ -89,23 +77,15 @@ uint8_t __fastcall HookGetKeyInt(int32_t keyCode) {
     return g_origGetKeyInt(keyCode);
 }
 
-/// Wrappers for UnityEngine.Input::{GetAxis,GetAxisRaw,GetButton,GetButtonDown,GetButtonUp}
-/// that return 0/0.0f for native `"joystick*"` queries while passing KBM queries through.
-///
-/// Why this cannot be pure `GameSpec`: conditionally short-circuits the original call based on a
-/// managed UTF-16 `MonoString` prefix (neither `InlinePre`/`InlinePost`, which always call the
-/// original, nor `StubReturnZero`, which never calls the original).
+// Wrappers for UnityEngine.Input::{GetAxis,GetAxisRaw,GetButton,GetButtonDown,GetButtonUp}
+// that return 0/0.0f for native `"joystick*"` queries while passing KBM queries through.
 float __fastcall HookGetAxis(void* s)      { return IsJoystickMonoString(s) ? 0.0f : g_origGetAxis(s); }
 float __fastcall HookGetAxisRaw(void* s)   { return IsJoystickMonoString(s) ? 0.0f : g_origGetAxisRaw(s); }
 uint8_t __fastcall HookGetBtn(void* s)     { return IsJoystickMonoString(s) ? 0 : g_origGetBtn(s); }
 uint8_t __fastcall HookGetBtnDown(void* s) { return IsJoystickMonoString(s) ? 0 : g_origGetBtnDown(s); }
 uint8_t __fastcall HookGetBtnUp(void* s)   { return IsJoystickMonoString(s) ? 0 : g_origGetBtnUp(s); }
 
-/// Intercepts Unity's Mono icall registration to wrap UnityEngine.Input::{GetKeyInt,GetAxis*,GetButton*}.
-///
-/// Why this cannot be pure `GameSpec`: dispatches by C-string icall name (`strcmp`) to capture and
-/// swap 6 different function-pointer arguments during Unity initialization rather than hooking
-/// fixed native function addresses.
+// Intercepts Unity's Mono icall registration to wrap UnityEngine.Input::{GetKeyInt,GetAxis*,GetButton*}.
 void __fastcall HookAddIcall(const char* name, void* func) {
     if (name && func) {
         if      (std::strcmp(name, "UnityEngine.Input::GetKeyInt")     == 0) { g_origGetKeyInt  = reinterpret_cast<GetKeyIntFn>(func); func = reinterpret_cast<void*>(&HookGetKeyInt); }
@@ -118,12 +98,7 @@ void __fastcall HookAddIcall(const char* name, void* func) {
     g_origAddIcall(name, func);
 }
 
-/// Detour for UnityPlayer's `mono_runtime_invoke` handling MyControllerScript::{FixedUpdate,Update}.
-///
-/// Why this cannot be pure `GameSpec`: `FixedUpdate` requires a before+after sandwich (saving
-/// `enablecontroller`/`controllerfocus`, setting both to 1 before invoking original, and restoring
-/// them afterward so the HUD stays in KBM mode), while `Update` coordinates a two-hook handoff with
-/// `HookGetKeyInt` and writes `padInput` again after return.
+// Detour for UnityPlayer's `mono_runtime_invoke` handling MyControllerScript::{FixedUpdate,Update}.
 void* __fastcall HookMonoInvoke(void* method, void* obj, void** params, void** exc) {
     if (auto* self = static_cast<uint8_t*>(obj)) {
         float sx = 0.0f, sy = 0.0f;
@@ -159,11 +134,8 @@ void* __fastcall HookMonoInvoke(void* method, void* obj, void** params, void** e
     return g_origMonoInvoke(method, obj, params, exc);
 }
 
-/// Reflects MyControllerScript, MyInputManager, and InGameMenuScript methods and field offsets
-/// from `Assembly-CSharp` once Mono finishes loading.
-///
-/// Why this cannot be pure `GameSpec`: C# methods are JIT-compiled and managed field offsets differ
-/// between Base DUSK and DUSK HD, requiring Mono runtime metadata reflection.
+// Reflects MyControllerScript, MyInputManager, and InGameMenuScript methods and field offsets
+// from `Assembly-CSharp` once Mono finishes loading.
 bool ResolveMono(const unity::MonoApi& mono, void*, void* const* images) {
     void* img = images[0];
     void* mc  = mono.classFromName(img, "", "MyControllerScript");
@@ -182,12 +154,8 @@ bool ResolveMono(const unity::MonoApi& mono, void*, void* const* images) {
 
 } // namespace
 
-/// Installs the immediate `UnityPlayer.dll` icall hook during DllMain and spawns the deferred
-/// `mod::unity` Mono invoke hook worker.
-///
-/// Why this cannot be pure `GameSpec`: requires a two-phase install — hooking
-/// `scripting_add_internal_call` synchronously before Unity registers icalls, plus deferring
-/// Mono reflection until `mono-2.0-bdwgc.dll` and `Assembly-CSharp` finish loading.
+// Installs the immediate `UnityPlayer.dll` icall hook during DllMain and spawns the deferred
+// `mod::unity` Mono invoke hook worker.
 bool Install() {
     if (!hook::IsHostExecutable(L"Dusk.exe")) return false;
 

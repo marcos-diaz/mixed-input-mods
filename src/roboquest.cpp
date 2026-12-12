@@ -4,14 +4,21 @@
 // while the game is unpaused and the viewport is accepting game input (`!bIgnoreInput`).
 
 #include "headers/game.h"
+#include "headers/gamepad.h"
 #include "headers/hook.h"
-#include "headers/spec.h"
 
 #include <cstdint>
 #include <iterator>
 
 namespace mod::game {
 namespace {
+
+using DetermineAxisValueFn = float(__fastcall*)(
+    void* playerInput, void* axisBinding, uint8_t bGamePaused, void* keysToConsume);
+
+DetermineAxisValueFn g_origDetermineAxisValue = nullptr;
+const uint32_t*      g_moveRightId            = nullptr;
+const uint32_t*      g_moveForwardId          = nullptr;
 
 // UE4.26 object/struct field offsets verified from RoboQuest-Win64-Shipping.exe:
 // - `FInputAxisBinding`: `FName AxisName` at +0x04 (`ComparisonIndex` +0x04, `Number` +0x08).
@@ -66,29 +73,14 @@ constexpr int16_t kGetMoveInputSig[] = {
     0x28, 0xF0, 0x48, 0x8B, 0x15                    // +0x44: MoveRight FName global
 };
 
-/// Confirms the matched `FName` is initialized and unnumbered (`actionId != 0`, `Number == 0`),
-/// then walks `UPlayerInput -> OuterPrivate (APlayerController, +0x20) -> Player (ULocalPlayer,
-/// +0x298) -> ViewportClient (UGameViewportClient, +0x70)` to verify `!bIgnoreInput` (`+0x359`),
-/// preventing movement injection during unpaused `FInputModeUIOnly` menus (title screen, perk
-/// selector, basecamp upgrade/shop UI, settings).
-///
-/// Why this cannot be pure `GameSpec`: `GameSpec::FilterSpec` supports only a single scalar
-/// dereference on one `Loc`, whereas UE4 requires validating the second 32-bit half of an 8-byte
-/// `FName` (`Arg1 + 0x08`) and chasing a 3-hop nullable `UObject` pointer chain from `Arg0`
-/// with a `RF_ClassDefaultObject` bitmask guard (`+0x08 & 0x10`) before testing `bIgnoreInput`.
+// Confirms the matched `FName` is initialized and unnumbered (`actionId != 0`, `Number == 0`),
+// then walks `UPlayerInput -> OuterPrivate (APlayerController, +0x20) -> Player (ULocalPlayer,
+// +0x298) -> ViewportClient (UGameViewportClient, +0x70)` to verify `!bIgnoreInput` (`+0x359`).
 bool IsGameViewportInputAllowed(
-    const spec::HookFrame& frame, const spec::ResolvedSyms&, uint32_t actionId) {
+    const uint8_t* playerInput, const uint8_t* binding, uint32_t actionId) {
     if (actionId == 0) return false;
-
-    const auto* binding = reinterpret_cast<const uint8_t*>(frame.Arg(1));
-    if (!binding || *reinterpret_cast<const uint32_t*>(binding + kBindingAxisNumberOff) != 0) {
-        return false;
-    }
-
-    const auto* playerInput = reinterpret_cast<const uint8_t*>(frame.Arg(0));
-    if (!playerInput || ((playerInput[kUObjectFlagsOff] & kRfClassDefaultObject) != 0)) {
-        return false;
-    }
+    if (*reinterpret_cast<const uint32_t*>(binding + kBindingAxisNumberOff) != 0) return false;
+    if ((playerInput[kUObjectFlagsOff] & kRfClassDefaultObject) != 0) return false;
 
     const auto* pc = *reinterpret_cast<const uint8_t* const*>(playerInput + kUObjectOuterOff);
     if (!pc) return false;
@@ -100,59 +92,55 @@ bool IsGameViewportInputAllowed(
     return vp[kViewportIgnoreInputOff] == 0;
 }
 
-// float __fastcall DetermineAxisValue(UPlayerInput* this [Arg0],
-//                                     FInputAxisBinding* axisBinding [Arg1],
-//                                     bool bGamePaused [Arg2],
-//                                     TArray<FKey>* keysToConsume [Arg3])
-constexpr spec::GameSpec MakeSpec() {
-    using namespace spec;
-    GameSpec s{};
-    s.exeName = L"RoboQuest-Win64-Shipping.exe";
+float __fastcall HookDetermineAxisValue(
+    void* playerInput, void* axisBinding, uint8_t bGamePaused, void* keysToConsume) {
+    const float ret = g_origDetermineAxisValue(playerInput, axisBinding, bGamePaused, keysToConsume);
+    if (!playerInput || !axisBinding || bGamePaused != 0) return ret;
 
-    s.symbolCount = 4;
-    s.symbols[0].kind   = SymKind::Pattern; // UPlayerInput::DetermineAxisValue
-    s.symbols[0].pat    = kDetermineAxisValueSig;
-    s.symbols[0].patLen = sizeof(kDetermineAxisValueSig);
+    const auto* binding  = static_cast<const uint8_t*>(axisBinding);
+    const uint32_t id    = *reinterpret_cast<const uint32_t*>(binding + kBindingAxisNameOff);
+    const bool isX       = (id == *g_moveRightId);
+    const bool isY       = !isX && (id == *g_moveForwardId);
+    if (!isX && !isY) return ret;
 
-    s.symbols[1].kind         = SymKind::PatternMasked; // AAPlayerController::GetMoveInput
-    s.symbols[1].maskedPat    = kGetMoveInputSig;
-    s.symbols[1].patLen       = std::size(kGetMoveInputSig);
-    s.symbols[1].minTailBytes = 4;
+    float sx = 0.0f, sy = 0.0f;
+    if (!directinput::PollLeftStickClamped(sx, sy)) return ret;
+    if (!IsGameViewportInputAllowed(static_cast<const uint8_t*>(playerInput), binding, id)) {
+        return ret;
+    }
 
-    s.symbols[2].kind    = SymKind::Rel32From; // MoveRight FName global
-    s.symbols[2].baseSym = 1;
-    s.symbols[2].offset  = 0x44;
-
-    s.symbols[3].kind    = SymKind::Rel32From; // MoveForward FName global
-    s.symbols[3].baseSym = 1;
-    s.symbols[3].offset  = 0x17;
-
-    s.hookCount = 1;
-    s.hooks[0].kind                     = HookKind::InlinePost;
-    s.hooks[0].targetSym                = 0;
-    s.hooks[0].patchLen                 = 20;
-    s.hooks[0].nonNullArgs              = (1u << 0) | (1u << 1);
-    s.hooks[0].filter                   = { Loc::Arg2, false, 0, 0, true }; // !bGamePaused
-    s.hooks[0].clampCircle              = true;
-    s.hooks[0].actionAxis.mode          = ActionAxisMode::SignedXY;
-    s.hooks[0].actionAxis.actionLoc     = Loc::Arg1;
-    s.hooks[0].actionAxis.derefAction   = true;
-    s.hooks[0].actionAxis.derefOffset   = kBindingAxisNameOff;
-    s.hooks[0].actionAxis.idsFromSyms   = true;
-    s.hooks[0].actionAxis.ids[0]        = 2; // MoveRight   -> stickX
-    s.hooks[0].actionAxis.ids[1]        = 3; // MoveForward -> stickY
-    s.hooks[0].actionAxis.merge         = ReturnMerge::Replace;
-    s.hooks[0].actionAxis.zeroIfBlocked = false;
-    s.hooks[0].actionAxis.isAllowed     = &IsGameViewportInputAllowed;
-    return s;
+    return isX ? sx : sy;
 }
-
-constexpr spec::GameSpec kSpec = MakeSpec();
 
 } // namespace
 
 bool Install() {
-    return spec::Install(kSpec);
+    if (!hook::IsHostExecutable(L"RoboQuest-Win64-Shipping.exe")) return false;
+
+    uint8_t* textStart = nullptr;
+    size_t   textSize  = 0;
+    if (!hook::GetTextSection(&textStart, &textSize)) return false;
+
+    uint8_t* target = hook::FindPattern(
+        textStart, textSize, kDetermineAxisValueSig, sizeof(kDetermineAxisValueSig));
+    uint8_t* getMove = hook::FindPatternMasked(
+        textStart, textSize, kGetMoveInputSig, std::size(kGetMoveInputSig));
+    if (!target || !getMove) return false;
+    if (static_cast<size_t>((textStart + textSize) - getMove) < std::size(kGetMoveInputSig) + 4) {
+        return false;
+    }
+
+    g_moveRightId   = hook::ResolveRel32As<const uint32_t*>(getMove + 0x44);
+    g_moveForwardId = hook::ResolveRel32As<const uint32_t*>(getMove + 0x17);
+
+    void* tramp = nullptr;
+    if (!hook::InstallInlineHook(
+            target, 20, reinterpret_cast<void*>(&HookDetermineAxisValue), &tramp)) {
+        return false;
+    }
+
+    g_origDetermineAxisValue = reinterpret_cast<DetermineAxisValueFn>(tramp);
+    return true;
 }
 
 } // namespace mod::game

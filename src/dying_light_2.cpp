@@ -3,18 +3,29 @@
 // `InputManager::GetActionValue`, and injects DirectInput8 left-stick axes into `_ACTION_FORWARD`,
 // `_ACTION_BACKWARD`, `_ACTION_STRAFE_RIGHT`, and `_ACTION_STRAFE_LEFT` while in KBM mode.
 
-#include "headers/game.h"
-#include "headers/hook.h"
-#include "headers/spec.h"
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0601
+#endif
+#define WIN32_LEAN_AND_MEAN
 
+#include "headers/game.h"
+#include "headers/gamepad.h"
+#include "headers/hook.h"
+
+#include <windows.h>
 #include <cstdint>
 #include <iterator>
 
 namespace mod::game {
 namespace {
 
+using GetActionValueFn = float(__fastcall*)(const uint8_t* mgr, int32_t actionId);
 using CheckModifiersFn = uint8_t(__fastcall*)(const uint8_t* binding);
 using RbTreeNextFn     = const uint8_t*(__fastcall*)(const uint8_t* node);
+
+GetActionValueFn g_origGetActionValue = nullptr;
+CheckModifiersFn g_checkModifiers     = nullptr;
+RbTreeNextFn     g_rbTreeNext         = nullptr;
 
 // Movement `EGameActions` enum IDs (verified in `engine_x64_rwdi.dll` & `PlayerDI::GetMoveInput`).
 constexpr int32_t kActionForward     = 0x62; // _ACTION_FORWARD      (+Z)
@@ -65,21 +76,11 @@ constexpr int16_t kCallSitesSig[] = {
     0x48, 0x8B, 0xCB, 0xE8
 };
 
-/// Walks `InputManager`'s binding RB-tree (`+0x108`) for `action` and confirms an unblocked,
-/// active KBM binding exists whose input target is not blocked (menus, pause, cutscenes).
-///
-/// Why this cannot be pure `GameSpec`: performs a lower-bound binary search over an intrusive
-/// red-black tree, iterates matching nodes via the game's resolved `RbTreeNext` helper, checks
-/// multi-field binding/target refcount guards, and calls `CheckModifiers(b)` per binding —
-/// looping tree traversal and per-node game helper calls that `GameSpec` intentionally omits.
-bool IsMovementActionAllowed(
-    const spec::HookFrame& frame, const spec::ResolvedSyms& syms, uint32_t actionId) {
-    const auto* mgr            = reinterpret_cast<const uint8_t*>(frame.Arg(0));
-    auto        checkModifiers = reinterpret_cast<CheckModifiersFn>(syms.addr[2]);
-    auto        rbTreeNext     = reinterpret_cast<RbTreeNextFn>(syms.addr[3]);
-    if (!mgr || !checkModifiers || !rbTreeNext) return false;
+// Walks `InputManager`'s binding RB-tree (`+0x108`) for `action` and confirms an unblocked,
+// active KBM binding exists whose input target is not blocked (menus, pause, cutscenes).
+bool IsMovementActionAllowed(const uint8_t* mgr, int32_t action) {
+    if (!mgr || !g_checkModifiers || !g_rbTreeNext) return false;
 
-    const auto action = static_cast<int32_t>(actionId);
     const auto* node = *reinterpret_cast<const uint8_t* const*>(mgr + kMgrTreeRootOff);
     const uint8_t* it = nullptr;
     while (node) {
@@ -94,7 +95,7 @@ bool IsMovementActionAllowed(
     const int32_t activeMode  = *reinterpret_cast<const int32_t*>(mgr + kMgrActiveModeOff);
     const auto*   targetBlock = reinterpret_cast<const int32_t*>(mgr + kMgrTargetBlockOff);
 
-    for (; it && *reinterpret_cast<const int32_t*>(it - 0x10) == action; it = rbTreeNext(it)) {
+    for (; it && *reinterpret_cast<const int32_t*>(it - 0x10) == action; it = g_rbTreeNext(it)) {
         const auto* b = *reinterpret_cast<const uint8_t* const*>(it - 0x08);
         if (!b) continue;
         if (*reinterpret_cast<const int32_t*>(b + kBindActionOff) != action) continue;
@@ -109,71 +110,76 @@ bool IsMovementActionAllowed(
         const uint32_t tgt = *reinterpret_cast<const uint32_t*>(b + kBindTargetOff);
         if (tgt >= 4 || targetBlock[tgt] != 0) continue;
 
-        if (checkModifiers(b) != 0) return true;
+        if (g_checkModifiers(b) != 0) return true;
     }
     return false;
 }
 
-constexpr spec::GameSpec MakeSpec() {
-    using namespace spec;
-    GameSpec s{};
-    s.exeName      = L"DyingLightGame_x64_rwdi.exe";
-    s.deferred     = true;
-    s.retryDelayMs = 50;
-    s.maxRetries   = 1200;
+float __fastcall HookGetActionValue(const uint8_t* mgr, int32_t actionId) {
+    const float ret = g_origGetActionValue(mgr, actionId);
+    if (!mgr || *reinterpret_cast<const int32_t*>(mgr + kMgrActiveDeviceOff) != 0) {
+        return ret;
+    }
+    if (actionId < kActionForward || actionId > kActionStrafeLeft) {
+        return ret;
+    }
 
-    s.symbolCount = 4;
-    s.symbols[0].kind       = SymKind::Pattern; // InputManager::GetActionValue
-    s.symbols[0].moduleName = L"gamedll_ph_x64_rwdi.dll";
-    s.symbols[0].pat        = kGetActionValueSig;
-    s.symbols[0].patLen     = sizeof(kGetActionValueSig);
+    float sx = 0.0f, sy = 0.0f;
+    if (!directinput::PollLeftStick(sx, sy)) return ret;
 
-    s.symbols[1].kind         = SymKind::PatternMasked; // in-function call sites (+0xE2..+0xFD)
-    s.symbols[1].moduleName   = L"gamedll_ph_x64_rwdi.dll";
-    s.symbols[1].maskedPat    = kCallSitesSig;
-    s.symbols[1].patLen       = std::size(kCallSitesSig);
-    s.symbols[1].minTailBytes = 4;
-    s.symbols[1].backOffset   = 0xE2;
+    float stickVal = 0.0f;
+    switch (actionId) {
+        case kActionForward:     stickVal = (sy > 0.0f) ?  sy : 0.0f; break;
+        case kActionBackward:    stickVal = (sy < 0.0f) ? -sy : 0.0f; break;
+        case kActionStrafeRight: stickVal = (sx > 0.0f) ?  sx : 0.0f; break;
+        case kActionStrafeLeft:  stickVal = (sx < 0.0f) ? -sx : 0.0f; break;
+        default: return ret;
+    }
 
-    s.symbols[2].kind    = SymKind::Rel32From; // InputBinding::CheckModifiers
-    s.symbols[2].baseSym = 1;
-    s.symbols[2].offset  = 0xE6;
-
-    s.symbols[3].kind    = SymKind::Rel32From; // RbTreeNext
-    s.symbols[3].baseSym = 1;
-    s.symbols[3].offset  = 0xFE;
-
-    s.assertCount = 1;
-    s.asserts[0]  = { AssertKind::Equal, 0, 1 }; // call sites belong to GetActionValue
-
-    s.hookCount = 1;
-    s.hooks[0].kind                     = HookKind::InlinePost;
-    s.hooks[0].targetSym                = 0;
-    s.hooks[0].patchLen                 = 15;
-    s.hooks[0].nonNullArgs              = (1u << 0);
-    s.hooks[0].filter.lhs               = Loc::Arg0;
-    s.hooks[0].filter.deref             = true;
-    s.hooks[0].filter.derefOffset       = kMgrActiveDeviceOff;
-    s.hooks[0].filter.derefSize         = 4;
-    s.hooks[0].filter.rhsConst          = 0; // 0 = KBM
-    s.hooks[0].actionAxis.mode          = ActionAxisMode::HalfAxes4;
-    s.hooks[0].actionAxis.actionLoc     = Loc::Arg1;
-    s.hooks[0].actionAxis.ids[0]        = static_cast<uint32_t>(kActionForward);
-    s.hooks[0].actionAxis.ids[1]        = static_cast<uint32_t>(kActionBackward);
-    s.hooks[0].actionAxis.ids[2]        = static_cast<uint32_t>(kActionStrafeRight);
-    s.hooks[0].actionAxis.ids[3]        = static_cast<uint32_t>(kActionStrafeLeft);
-    s.hooks[0].actionAxis.merge         = ReturnMerge::Max;
-    s.hooks[0].actionAxis.zeroIfBlocked = false;
-    s.hooks[0].actionAxis.isAllowed     = &IsMovementActionAllowed;
-    return s;
+    if (stickVal <= ret || !IsMovementActionAllowed(mgr, actionId)) {
+        return ret;
+    }
+    return stickVal;
 }
 
-constexpr spec::GameSpec kSpec = MakeSpec();
+DWORD WINAPI InstallWorker(LPVOID) {
+    for (uint32_t attempt = 0; attempt < 1200; ++attempt) {
+        uint8_t* textStart = nullptr;
+        size_t   textSize  = 0;
+        if (hook::GetModuleSection(L"gamedll_ph_x64_rwdi.dll", ".text", &textStart, &textSize)) {
+            uint8_t* target = hook::FindPattern(
+                textStart, textSize, kGetActionValueSig, sizeof(kGetActionValueSig));
+            uint8_t* calls = hook::FindPatternMasked(
+                textStart, textSize, kCallSitesSig, std::size(kCallSitesSig));
+            if (target && calls &&
+                calls >= textStart + 0xE2 &&
+                static_cast<size_t>((textStart + textSize) - calls) >= std::size(kCallSitesSig) + 4 &&
+                calls - 0xE2 == target) {
+                g_checkModifiers = hook::ResolveRel32As<CheckModifiersFn>(target + 0xE6);
+                g_rbTreeNext     = hook::ResolveRel32As<RbTreeNextFn>(target + 0xFE);
+
+                void* tramp = nullptr;
+                if (hook::InstallInlineHook(
+                        target, 15, reinterpret_cast<void*>(&HookGetActionValue), &tramp)) {
+                    g_origGetActionValue = reinterpret_cast<GetActionValueFn>(tramp);
+                }
+                return 0;
+            }
+        }
+        Sleep(50);
+    }
+    return 0;
+}
 
 } // namespace
 
 bool Install() {
-    return spec::Install(kSpec);
+    if (!hook::IsHostExecutable(L"DyingLightGame_x64_rwdi.exe")) return false;
+
+    HANDLE hThread = CreateThread(nullptr, 0, &InstallWorker, nullptr, 0, nullptr);
+    if (!hThread) return false;
+    CloseHandle(hThread);
+    return true;
 }
 
 } // namespace mod::game
