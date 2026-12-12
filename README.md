@@ -13,6 +13,7 @@ _A reusable toolkit for achieving Mixed Input, by forcing analog character movem
 | Enshrouded | Holistic | `dinput8.dll` | [27063612](https://steamdb.info/app/1203620/patchnotes/) | Dec 2026 |
 | Horizon Forbidden West | Decima | `version.dll` | [14835813](https://steamdb.info/app/2420110/patchnotes/) | Nov 2026 |
 | Horizon Zero Dawn | Decima | `version.dll` | [17237254](https://steamdb.info/app/2561580/patchnotes/) | Dec 2026 |
+| Metro Exodus | 4A Engine | `dinput8.dll` | [6544595](https://steamdb.info/app/412020/patchnotes/) | Dec 2026 |
 | Pragmata | RE Engine | `REFramework` | [24543093](https://steamdb.info/app/3357650/patchnotes/) | Dec 2026 |
 | Resident Evil 2 (2019) | RE Engine | `version.dll` | [11636119](https://steamdb.info/app/883710/patchnotes/) | Dec 2026 |
 | Roboquest | Unreal Engine | `version.dll` | [22092854](https://steamdb.info/app/692890/patchnotes/) | Dec 2026 |

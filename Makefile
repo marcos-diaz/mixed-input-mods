@@ -19,6 +19,7 @@ $(eval $(call game, dying_light_2,          version,     ph\work\bin\x64\DyingLi
 $(eval $(call game, enshrouded,             dinput8,     enshrouded.exe))
 $(eval $(call game, horizon_forbidden_west, version,     HorizonForbiddenWest.exe))
 $(eval $(call game, horizon_zero_dawn,      version,     HorizonZeroDawnRemastered.exe))
+$(eval $(call game, metro_exodus,           dinput8,     MetroExodus.exe))
 $(eval $(call game, pragmata,               reframework, PRAGMATA.exe))
 $(eval $(call game, resident_evil_2,        version,     re2.exe))
 $(eval $(call game, roboquest,              version,     RoboQuest\Binaries\Win64\RoboQuest-Win64-Shipping.exe))
