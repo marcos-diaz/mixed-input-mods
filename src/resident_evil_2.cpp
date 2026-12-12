@@ -13,21 +13,21 @@
 namespace mod::game {
 namespace {
 
+// RE Engine 2D float vector passed to `AnalogStick.update`.
 struct ViaVec2 {
     float x;
     float y;
 };
 
-// void __fastcall app.ropeway.AnalogStick.update(
-//     void* vmCtx, void* analogStick, ViaVec2* axis, ViaVec2* rawAxis)
+// `app.ropeway.AnalogStick.update(vmCtx, analogStick, axis, rawAxis)` signature.
 using AnalogStickUpdateFn = void(__fastcall*)(
     void* vmCtx,
     void* analogStick,
     ViaVec2* axis,
     ViaVec2* rawAxis);
 
-AnalogStickUpdateFn g_origAnalogStickUpdate = nullptr;
-const void*         g_kbLStickRetAddr       = nullptr;
+AnalogStickUpdateFn g_origAnalogStickUpdate = nullptr; // Trampoline to original `AnalogStick.update`
+const void*         g_kbLStickRetAddr       = nullptr; // Exact return address of the KBM LStick call site
 
 // Unique 32-byte prologue of FUN_141b09af0 (app.ropeway.AnalogStick.update) in re2.exe
 // (.text RVA 0x1B09AF0). First 4 instructions (15 bytes) contain no RIP-relative operands:
@@ -55,23 +55,22 @@ constexpr uint8_t kKbLStickCallSig[] = {
     0xE8
 };
 
-// Resolves a 32-bit RIP-relative call target from the displacement address following 0xE8.
+// Decodes a 32-bit RIP-relative `call` target from the displacement immediately after `0xE8`.
 const uint8_t* ResolveCallTarget(const uint8_t* dispAddr) {
     int32_t disp = 0;
     std::memcpy(&disp, dispAddr, sizeof(disp));
     return dispAddr + 4 + disp;
 }
 
-// Detour for app.ropeway.AnalogStick.update (FUN_141b09af0).
-// Checks the return address to filter exclusively for InputUnit.update's KBM LStick call;
-// when the DirectInput left stick is deflected, substitutes `(stickX, stickY)` (+Right, +Forward)
-// so AnalogStick computes continuous Angle, Magnitude, and Power while InputMode stays on KBM.
+// Detour for `AnalogStick.update`; substitutes left-stick X/Y only for InputUnit's KBM LStick call.
 void __fastcall HookAnalogStickUpdate(
     void* vmCtx,
     void* analogStick,
     ViaVec2* axis,
     ViaVec2* rawAxis) {
+    // Filter by caller return address so RStick mouse aim and gamepad paths are untouched.
     if (__builtin_return_address(0) == g_kbLStickRetAddr && axis && rawAxis) {
+        // Poll the DirectInput left stick; if deflected, feed it into `AnalogStick.update`.
         float stickX = 0.0f, stickY = 0.0f;
         if (directinput::PollLeftStick(stickX, stickY)) {
             ViaVec2 newAxis{ stickX, stickY };
@@ -81,26 +80,27 @@ void __fastcall HookAnalogStickUpdate(
         }
     }
 
+    // Pass through untouched for WASD (stick centered) and all other callers.
     g_origAnalogStickUpdate(vmCtx, analogStick, axis, rawAxis);
 }
 
 } // namespace
 
-// Installs the Resident Evil 2 Remake MKB movement-stick hook during DLL startup.
-// Verifies the host executable is `re2.exe`, locates its `.text` section, scans for
-// FUN_141b09af0 and the KBM LStick call site in FUN_141bd9700, validates the call target,
-// and installs a 15-byte inline trampoline detouring execution to `HookAnalogStickUpdate`.
+// Scans `re2.exe` for `AnalogStick.update` and its KBM LStick call site, then installs the hook.
 bool Install() {
+    // Verify we are loaded inside `re2.exe`.
     if (!hook::IsHostExecutable(L"re2.exe")) {
         return false;
     }
 
+    // Locate the host executable's `.text` section.
     uint8_t* textStart = nullptr;
     size_t textSize = 0;
     if (!hook::GetTextSection(&textStart, &textSize)) {
         return false;
     }
 
+    // Locate `AnalogStick.update` and the KBM LStick `call` site inside `InputUnit.update`.
     uint8_t* target = hook::FindPattern(
         textStart, textSize, kAnalogStickUpdateSig, sizeof(kAnalogStickUpdateSig));
     uint8_t* kbCallMatch = hook::FindPattern(
@@ -110,13 +110,16 @@ bool Install() {
         return false;
     }
 
+    // Confirm the `call rel32` at `kbCallMatch` actually targets `AnalogStick.update`.
     const uint8_t* callDisp = kbCallMatch + sizeof(kKbLStickCallSig);
     if (ResolveCallTarget(callDisp) != target) {
         return false;
     }
 
+    // Record the exact instruction address immediately following the 5-byte `call` as our filter.
     g_kbLStickRetAddr = callDisp + 4;
 
+    // Install a 15-byte inline trampoline on `AnalogStick.update`.
     void* tramp = nullptr;
     if (!hook::InstallInlineHook(
             target, 15, reinterpret_cast<void*>(&HookAnalogStickUpdate), &tramp)) {

@@ -19,9 +19,10 @@
 namespace mod::game {
 namespace {
 
+// `KeyboardKeyVec2Element.getValue(out, vmCtx, self, device)` virtual method signature.
 using GetValueFn = void*(__fastcall*)(void* out, void* vmCtx, void* self, void* device);
 
-GetValueFn g_origGetValue = nullptr;
+GetValueFn g_origGetValue = nullptr; // Original `KeyboardKeyVec2Element.getValue` before vtable swap
 
 // Unique 28-byte sequence in FUN_140c10900 (.xcode RVA 0xC10B86) ending on
 // `cmp rax, [rip+disp32]` (48 3B 05) referencing `_DAT_14b94cd50`, the runtime
@@ -44,9 +45,12 @@ constexpr uint8_t kGetValueSig[] = {
     0x49, 0x89, 0xCC
 };
 
+// Vtable detour for `KeyboardKeyVec2Element.getValue`; scales and writes analog left-stick X/Y.
 void* __fastcall HookGetValue(void* out, void* vmCtx, void* self, void* device) {
+    // Run the original getter first so WASD and KBM device state remain intact.
     void* ret = g_origGetValue(out, vmCtx, self, device);
 
+    // Poll the DirectInput left stick and apply this element's per-binding scale (`self + 0x18`).
     float sx = 0.0f, sy = 0.0f;
     if (ret && self && directinput::PollLeftStick(sx, sy)) {
         float scale = 1.0f;
@@ -59,11 +63,13 @@ void* __fastcall HookGetValue(void* out, void* vmCtx, void* self, void* device) 
     return ret;
 }
 
+// Deferred worker thread that waits for RE Engine TDB init and swaps the heap vtable slot.
 DWORD WINAPI InstallWorker(LPVOID) {
-    uint8_t* typeDefSlot = nullptr;
-    uint8_t* origGetVal  = nullptr;
+    uint8_t* typeDefSlot = nullptr; // Cached address of `_DAT_14b94cd50` (`RETypeDefinition**`)
+    uint8_t* origGetVal  = nullptr; // Cached address of `KeyboardKeyVec2Element.getValue`
 
     for (uint32_t attempt = 0; attempt < 2400; ++attempt) {
+        // Scan `.xcode` safely (skipping unreadable pages) until both symbols are resolved.
         if (!typeDefSlot || !origGetVal) {
             uint8_t* codeStart = nullptr;
             size_t   codeSize  = 0;
@@ -73,6 +79,7 @@ DWORD WINAPI InstallWorker(LPVOID) {
                             codeStart, codeSize, kTypeDefRefSig, sizeof(kTypeDefRefSig));
                         hit && static_cast<size_t>((codeStart + codeSize) - hit) >=
                                    sizeof(kTypeDefRefSig) + 4) {
+                        // Decode the trailing `rel32` pointing to `KeyboardKeyVec2Element`'s `RETypeDefinition*`.
                         typeDefSlot = hook::ResolveRel32(hit + sizeof(kTypeDefRefSig));
                     }
                 }
@@ -83,6 +90,7 @@ DWORD WINAPI InstallWorker(LPVOID) {
             }
         }
 
+        // Follow `*typeDefSlot -> vtable (+0x40) -> slot (+0x78)` and swap once it points to `origGetVal`.
         if (typeDefSlot && origGetVal && hook::IsReadableRegion(typeDefSlot, sizeof(void*))) {
             auto* typeDef = *reinterpret_cast<uint8_t* const*>(typeDefSlot);
             if (typeDef && hook::IsReadableRegion(typeDef + 0x40, sizeof(void*))) {
@@ -105,9 +113,11 @@ DWORD WINAPI InstallWorker(LPVOID) {
 
 } // namespace
 
+// Verifies `PRAGMATA.exe` and spawns the deferred TDB vtable-hook worker thread.
 bool Install() {
     if (!hook::IsHostExecutable(L"PRAGMATA.exe")) return false;
 
+    // TDB vtables are allocated on the heap after startup, so poll asynchronously on a worker thread.
     HANDLE hThread = CreateThread(nullptr, 0, &InstallWorker, nullptr, 0, nullptr);
     if (!hThread) return false;
     CloseHandle(hThread);

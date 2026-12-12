@@ -13,12 +13,13 @@
 namespace mod::game {
 namespace {
 
+// `UPlayerInput::DetermineAxisValue(this, axisBinding, bGamePaused, keysToConsume)` signature.
 using DetermineAxisValueFn = float(__fastcall*)(
     void* playerInput, void* axisBinding, uint8_t bGamePaused, void* keysToConsume);
 
-DetermineAxisValueFn g_origDetermineAxisValue = nullptr;
-const uint32_t*      g_moveRightId            = nullptr;
-const uint32_t*      g_moveForwardId          = nullptr;
+DetermineAxisValueFn g_origDetermineAxisValue = nullptr; // Trampoline to original `DetermineAxisValue`
+const uint32_t*      g_moveRightId            = nullptr; // Runtime `FName::ComparisonIndex` global for `MoveRight`
+const uint32_t*      g_moveForwardId          = nullptr; // Runtime `FName::ComparisonIndex` global for `MoveForward`
 
 // UE4.26 object/struct field offsets verified from RoboQuest-Win64-Shipping.exe:
 // - `FInputAxisBinding`: `FName AxisName` at +0x04 (`ComparisonIndex` +0x04, `Number` +0x08).
@@ -73,15 +74,16 @@ constexpr int16_t kGetMoveInputSig[] = {
     0x28, 0xF0, 0x48, 0x8B, 0x15                    // +0x44: MoveRight FName global
 };
 
-// Confirms the matched `FName` is initialized and unnumbered (`actionId != 0`, `Number == 0`),
-// then walks `UPlayerInput -> OuterPrivate (APlayerController, +0x20) -> Player (ULocalPlayer,
-// +0x298) -> ViewportClient (UGameViewportClient, +0x70)` to verify `!bIgnoreInput` (`+0x359`).
+// Verifies the FName is valid/unnumbered and the UE4 viewport is accepting game input (`!bIgnoreInput`).
 bool IsGameViewportInputAllowed(
     const uint8_t* playerInput, const uint8_t* binding, uint32_t actionId) {
+    // Reject uninitialized FName (0) or numbered FName instances (`Number != 0`).
     if (actionId == 0) return false;
     if (*reinterpret_cast<const uint32_t*>(binding + kBindingAxisNumberOff) != 0) return false;
+    // Skip Class Default Objects (CDOs) which do not belong to an active player controller.
     if ((playerInput[kUObjectFlagsOff] & kRfClassDefaultObject) != 0) return false;
 
+    // Walk `UPlayerInput -> OuterPrivate (APlayerController) -> Player (ULocalPlayer) -> ViewportClient`.
     const auto* pc = *reinterpret_cast<const uint8_t* const*>(playerInput + kUObjectOuterOff);
     if (!pc) return false;
     const auto* lp = *reinterpret_cast<const uint8_t* const*>(pc + kControllerPlayerOff);
@@ -89,20 +91,26 @@ bool IsGameViewportInputAllowed(
     const auto* vp = *reinterpret_cast<const uint8_t* const*>(lp + kLocalPlayerViewportOff);
     if (!vp) return false;
 
+    // Allow movement only when the viewport is not in `FInputModeUIOnly` (`bIgnoreInput == 0`).
     return vp[kViewportIgnoreInputOff] == 0;
 }
 
+// Detour for `UPlayerInput::DetermineAxisValue`; injects clamped stick X/Y for `MoveRight`/`MoveForward`.
 float __fastcall HookDetermineAxisValue(
     void* playerInput, void* axisBinding, uint8_t bGamePaused, void* keysToConsume) {
+    // Run the original evaluator first so WASD and non-movement bindings work untouched.
     const float ret = g_origDetermineAxisValue(playerInput, axisBinding, bGamePaused, keysToConsume);
+    // Ignore paused state or null pointers before checking axis names.
     if (!playerInput || !axisBinding || bGamePaused != 0) return ret;
 
+    // Match the binding's `FName::ComparisonIndex` against the resolved `MoveRight` / `MoveForward` IDs.
     const auto* binding  = static_cast<const uint8_t*>(axisBinding);
     const uint32_t id    = *reinterpret_cast<const uint32_t*>(binding + kBindingAxisNameOff);
     const bool isX       = (id == *g_moveRightId);
     const bool isY       = !isX && (id == *g_moveForwardId);
     if (!isX && !isY) return ret;
 
+    // Poll the unit-circle-clamped left stick and gate on viewport game-input mode.
     float sx = 0.0f, sy = 0.0f;
     if (!directinput::PollLeftStickClamped(sx, sy)) return ret;
     if (!IsGameViewportInputAllowed(static_cast<const uint8_t*>(playerInput), binding, id)) {
@@ -114,25 +122,32 @@ float __fastcall HookDetermineAxisValue(
 
 } // namespace
 
+// Resolves `DetermineAxisValue` and `MoveRight`/`MoveForward` FName globals, then installs the hook.
 bool Install() {
+    // Verify we are loaded inside `RoboQuest-Win64-Shipping.exe`.
     if (!hook::IsHostExecutable(L"RoboQuest-Win64-Shipping.exe")) return false;
 
+    // Locate the host executable's `.text` section.
     uint8_t* textStart = nullptr;
     size_t   textSize  = 0;
     if (!hook::GetTextSection(&textStart, &textSize)) return false;
 
+    // Scan for `DetermineAxisValue` and `AAPlayerController::GetMoveInput` (which references the FName globals).
     uint8_t* target = hook::FindPattern(
         textStart, textSize, kDetermineAxisValueSig, sizeof(kDetermineAxisValueSig));
     uint8_t* getMove = hook::FindPatternMasked(
         textStart, textSize, kGetMoveInputSig, std::size(kGetMoveInputSig));
     if (!target || !getMove) return false;
+    // Confirm 4 trailing bytes remain after `kGetMoveInputSig` for the `MoveRight` rel32 displacement.
     if (static_cast<size_t>((textStart + textSize) - getMove) < std::size(kGetMoveInputSig) + 4) {
         return false;
     }
 
+    // Decode the RIP-relative addresses of the `MoveRight` (+0x44) and `MoveForward` (+0x17) FName globals.
     g_moveRightId   = hook::ResolveRel32As<const uint32_t*>(getMove + 0x44);
     g_moveForwardId = hook::ResolveRel32As<const uint32_t*>(getMove + 0x17);
 
+    // Install a 20-byte inline trampoline on `UPlayerInput::DetermineAxisValue`.
     void* tramp = nullptr;
     if (!hook::InstallInlineHook(
             target, 20, reinterpret_cast<void*>(&HookDetermineAxisValue), &tramp)) {

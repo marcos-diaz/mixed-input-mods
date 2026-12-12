@@ -24,7 +24,6 @@ $(eval $(call game, resident_evil_2,        version,     re2.exe))
 $(eval $(call game, roboquest,              version,     RoboQuest\Binaries\Win64\RoboQuest-Win64-Shipping.exe))
 $(eval $(call game, the_witcher_3,          dinput8,     bin\x64_dx12\witcher3.exe))
 $(eval $(call game, white_knuckle,          version,     White Knuckle.exe))
-$(eval $(call game, witchfire,              version,     Witchfire\Binaries\Win64\Witchfire-Win64-Shipping.exe))
 
 TARGETS := $(version_GAMES:%=build/%/version.dll) \
            $(dinput8_GAMES:%=build/%/dinput8.dll) \

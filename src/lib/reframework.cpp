@@ -11,12 +11,15 @@
 
 #include <windows.h>
 
+// REFramework plugin entrypoint; runs safely outside `DllMain` once REFramework initializes.
 extern "C" __declspec(dllexport) bool reframework_plugin_initialize(const void*) {
     return mod::game::Install();
 }
 
+// Standard DLL entry point; only disables per-thread notifications.
 BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID) {
     if (fdwReason == DLL_PROCESS_ATTACH) {
+        // Suppress unused `DLL_THREAD_ATTACH`/`DLL_THREAD_DETACH` notifications.
         DisableThreadLibraryCalls(hinstDLL);
     }
     return TRUE;

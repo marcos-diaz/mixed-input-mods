@@ -13,6 +13,7 @@
 namespace mod::game {
 namespace {
 
+// Engine function signatures imported from `input_rmdwin10_f.dll`.
 using ReadRawAnalogFn = float(__fastcall*)(void* inputMgr, uint32_t actionId, uint8_t rawFlag);
 using InputStateFn    = uint8_t(__fastcall*)(void* inputMgr);
 
@@ -21,10 +22,10 @@ using InputStateFn    = uint8_t(__fastcall*)(void* inputMgr);
 constexpr uint32_t kActionMoveX = 4; // +1.0f = Right,   -1.0f = Left
 constexpr uint32_t kActionMoveY = 5; // +1.0f = Forward, -1.0f = Backward
 
-ReadRawAnalogFn      g_origReadRawAnalog   = nullptr;
-InputStateFn const*  g_isMenuOnSlot        = nullptr;
-InputStateFn const*  g_isConversationSlot  = nullptr;
-InputStateFn const*  g_isPlayerEnabledSlot = nullptr;
+ReadRawAnalogFn      g_origReadRawAnalog   = nullptr; // Original `InputManager::readRawAnalog` before IAT swap
+InputStateFn const*  g_isMenuOnSlot        = nullptr; // IAT slot for `InputManager::isMenuOn`
+InputStateFn const*  g_isConversationSlot  = nullptr; // IAT slot for `InputManager::isConversationOn`
+InputStateFn const*  g_isPlayerEnabledSlot = nullptr; // IAT slot for `InputManager::isPlayerControlEnabled`
 
 // Unique 32-byte prologue of `FUN_140393650` (populates `GameCharacterInputFrame`, RVA 0x393650),
 // ending on `call qword ptr [rip + disp32]` (+0x20 rel32 -> `__imp_readRawAnalog` IAT slot).
@@ -71,41 +72,55 @@ constexpr int16_t kPlayerCtrlGateSig[] = {
     0x48, 0x8B, 0x8E, 0x80, 0x01, 0x00, 0x00                    // mov rcx, [rsi+0x180]
 };
 
+// Returns true only during active gameplay (control enabled, not in menus or dialogue).
 bool IsMovementAllowed(void* mgr) {
+    // Bail out if InputManager or any gate IAT slot failed to resolve.
     if (!mgr || !g_isMenuOnSlot || !g_isConversationSlot || !g_isPlayerEnabledSlot) {
         return false;
     }
+    // Dereference live function pointers from the IAT slots.
     const InputStateFn isMenuOn        = *g_isMenuOnSlot;
     const InputStateFn isConversation  = *g_isConversationSlot;
     const InputStateFn isPlayerEnabled = *g_isPlayerEnabledSlot;
+    // Guard against unresolved imports before calling into the engine.
     if (!isMenuOn || !isConversation || !isPlayerEnabled) return false;
 
+    // Allow stick movement only when player control is active and neither menu nor dialogue is open.
     return isPlayerEnabled(mgr) != 0 && isMenuOn(mgr) == 0 && isConversation(mgr) == 0;
 }
 
+// IAT detour for `InputManager::readRawAnalog`; replaces X/Y movement axes with DirectInput stick values.
 float __fastcall HookReadRawAnalog(void* mgr, uint32_t actionId, uint8_t rawFlag) {
+    // Always invoke the original first so engine input state and KBM mode stay intact.
     const float ret = g_origReadRawAnalog(mgr, actionId, rawFlag);
+    // Ignore non-movement actions (and null managers) without polling the controller.
     if (!mgr || (actionId != kActionMoveX && actionId != kActionMoveY)) {
         return ret;
     }
 
+    // Poll the left stick clamped to a unit circle; fall back to WASD (`ret`) if centered or blocked.
     float sx = 0.0f, sy = 0.0f;
     if (!directinput::PollLeftStickClamped(sx, sy) || !IsMovementAllowed(mgr)) {
         return ret;
     }
 
+    // Return the requested analog axis (`kActionMoveX` -> X, `kActionMoveY` -> Y).
     return (actionId == kActionMoveX) ? sx : sy;
 }
 
 } // namespace
 
+// Resolves `Control_DX12.exe` IAT slots and atomically swaps `readRawAnalog` to `HookReadRawAnalog`.
 bool Install() {
+    // Ensure we are injected into `Control_DX12.exe` (skip launchers or unrelated host processes).
     if (!hook::IsHostExecutable(L"Control_DX12.exe")) return false;
 
+    // Locate the host executable's `.text` section to scan for call-site signatures.
     uint8_t* textStart = nullptr;
     size_t   textSize  = 0;
     if (!hook::GetTextSection(&textStart, &textSize)) return false;
 
+    // Locate the `readRawAnalog`, menu/conversation gate, and player-control gate call sites.
     uint8_t* readFrame = hook::FindPatternMasked(
         textStart, textSize, kReadInputFrameSig, std::size(kReadInputFrameSig));
     uint8_t* menuConv = hook::FindPatternMasked(
@@ -114,23 +129,29 @@ bool Install() {
         textStart, textSize, kPlayerCtrlGateSig, std::size(kPlayerCtrlGateSig));
     if (!readFrame || !menuConv || !playerCtrl) return false;
 
+    // Confirm 4 trailing bytes exist after `kReadInputFrameSig` for its trailing `rel32` displacement.
     if (static_cast<size_t>((textStart + textSize) - readFrame) < std::size(kReadInputFrameSig) + 4) {
         return false;
     }
 
+    // Decode the RIP-relative displacement at `+0x20` to obtain the `__imp_readRawAnalog` IAT slot.
     auto* readRawSlot = hook::ResolveRel32As<void* volatile*>(readFrame + 0x20);
+    // Verify the IAT slot address is committed and readable before dereferencing it.
     if (!hook::IsReadableRegion(const_cast<void**>(readRawSlot), sizeof(void*))) {
         return false;
     }
 
+    // Snapshot the original `readRawAnalog` function pointer currently stored in the IAT.
     void* origReadRaw = *readRawSlot;
     if (!origReadRaw) return false;
 
+    // Save the original target and resolve the three state-gate IAT slots before patching.
     g_origReadRawAnalog   = reinterpret_cast<ReadRawAnalogFn>(origReadRaw);
     g_isMenuOnSlot        = hook::ResolveRel32As<InputStateFn const*>(menuConv + 0x0C);
     g_isConversationSlot  = hook::ResolveRel32As<InputStateFn const*>(menuConv + 0x20);
     g_isPlayerEnabledSlot = hook::ResolveRel32As<InputStateFn const*>(playerCtrl + 0x1B);
 
+    // Atomically swap the IAT slot from `origReadRaw` to `HookReadRawAnalog`.
     return hook::PatchPointerSlot(
         readRawSlot, origReadRaw, reinterpret_cast<void*>(&HookReadRawAnalog));
 }

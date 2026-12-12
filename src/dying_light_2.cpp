@@ -19,13 +19,14 @@
 namespace mod::game {
 namespace {
 
+// Engine signatures resolved from `gamedll_ph_x64_rwdi.dll`.
 using GetActionValueFn = float(__fastcall*)(const uint8_t* mgr, int32_t actionId);
 using CheckModifiersFn = uint8_t(__fastcall*)(const uint8_t* binding);
 using RbTreeNextFn     = const uint8_t*(__fastcall*)(const uint8_t* node);
 
-GetActionValueFn g_origGetActionValue = nullptr;
-CheckModifiersFn g_checkModifiers     = nullptr;
-RbTreeNextFn     g_rbTreeNext         = nullptr;
+GetActionValueFn g_origGetActionValue = nullptr; // Trampoline to original `InputManager::GetActionValue`
+CheckModifiersFn g_checkModifiers     = nullptr; // `InputBinding::CheckModifiers` helper
+RbTreeNextFn     g_rbTreeNext         = nullptr; // Intrusive RB-tree in-order successor helper
 
 // Movement `EGameActions` enum IDs (verified in `engine_x64_rwdi.dll` & `PlayerDI::GetMoveInput`).
 constexpr int32_t kActionForward     = 0x62; // _ACTION_FORWARD      (+Z)
@@ -76,57 +77,69 @@ constexpr int16_t kCallSitesSig[] = {
     0x48, 0x8B, 0xCB, 0xE8
 };
 
-// Walks `InputManager`'s binding RB-tree (`+0x108`) for `action` and confirms an unblocked,
-// active KBM binding exists whose input target is not blocked (menus, pause, cutscenes).
+// Walks `InputManager`'s binding RB-tree (`+0x108`) to confirm an unblocked KBM binding exists for `action`.
 bool IsMovementActionAllowed(const uint8_t* mgr, int32_t action) {
     if (!mgr || !g_checkModifiers || !g_rbTreeNext) return false;
 
+    // Lower-bound binary search over the intrusive RB-tree keyed by `int32_t actionId` at `node - 0x10`.
     const auto* node = *reinterpret_cast<const uint8_t* const*>(mgr + kMgrTreeRootOff);
     const uint8_t* it = nullptr;
     while (node) {
         if (*reinterpret_cast<const int32_t*>(node - 0x10) < action) {
-            node = *reinterpret_cast<const uint8_t* const*>(node + 0x10);
+            node = *reinterpret_cast<const uint8_t* const*>(node + 0x10); // right child
         } else {
             it   = node;
-            node = *reinterpret_cast<const uint8_t* const*>(node);
+            node = *reinterpret_cast<const uint8_t* const*>(node);        // left child
         }
     }
 
+    // Snapshot active input mode and the 4-element target-block refcount array.
     const int32_t activeMode  = *reinterpret_cast<const int32_t*>(mgr + kMgrActiveModeOff);
     const auto*   targetBlock = reinterpret_cast<const int32_t*>(mgr + kMgrTargetBlockOff);
 
+    // Iterate all bindings matching `action` and check device, mode, block refcounts, and modifiers.
     for (; it && *reinterpret_cast<const int32_t*>(it - 0x10) == action; it = g_rbTreeNext(it)) {
         const auto* b = *reinterpret_cast<const uint8_t* const*>(it - 0x08);
         if (!b) continue;
         if (*reinterpret_cast<const int32_t*>(b + kBindActionOff) != action) continue;
         if (*reinterpret_cast<const int32_t*>(b + kBindBlockedOff) != 0) continue;
 
+        // Accept only mouse (0) or keyboard (1) bindings so gamepad mode is never spoofed.
         const int32_t dev = *reinterpret_cast<const int32_t*>(b + kBindDeviceTypeOff);
         if (dev != 0 && dev != 1) continue;
 
+        // Require the binding's mode filter to match `activeMode` (or `-1` wildcard).
         const int32_t mode = *reinterpret_cast<const int32_t*>(b + kBindModeOff);
         if (mode != activeMode && mode != -1) continue;
 
+        // Reject bindings whose input target (HUD/Player/Module/System) is currently blocked.
         const uint32_t tgt = *reinterpret_cast<const uint32_t*>(b + kBindTargetOff);
         if (tgt >= 4 || targetBlock[tgt] != 0) continue;
 
+        // Confirm any required modifier keys for this binding are satisfied.
         if (g_checkModifiers(b) != 0) return true;
     }
     return false;
 }
 
+// Detour for `InputManager::GetActionValue`; injects positive half-axis stick magnitudes for WASD actions.
 float __fastcall HookGetActionValue(const uint8_t* mgr, int32_t actionId) {
+    // Call the original first so WASD and all non-movement actions work untouched.
     const float ret = g_origGetActionValue(mgr, actionId);
+    // Only inject when `InputManager` is in KBM mode (`activeDevice == 0`).
     if (!mgr || *reinterpret_cast<const int32_t*>(mgr + kMgrActiveDeviceOff) != 0) {
         return ret;
     }
+    // Ignore non-movement action IDs before polling the controller.
     if (actionId < kActionForward || actionId > kActionStrafeLeft) {
         return ret;
     }
 
+    // Poll the DirectInput left stick; preserve original WASD value if centered.
     float sx = 0.0f, sy = 0.0f;
     if (!directinput::PollLeftStick(sx, sy)) return ret;
 
+    // Extract the positive half-axis corresponding to this movement action.
     float stickVal = 0.0f;
     switch (actionId) {
         case kActionForward:     stickVal = (sy > 0.0f) ?  sy : 0.0f; break;
@@ -136,28 +149,34 @@ float __fastcall HookGetActionValue(const uint8_t* mgr, int32_t actionId) {
         default: return ret;
     }
 
+    // Keep the larger of WASD vs. stick (`max` merge) and gate on active unblocked KBM bindings.
     if (stickVal <= ret || !IsMovementActionAllowed(mgr, actionId)) {
         return ret;
     }
     return stickVal;
 }
 
+// Deferred worker thread that waits for `gamedll_ph_x64_rwdi.dll` to load and installs the hook.
 DWORD WINAPI InstallWorker(LPVOID) {
     for (uint32_t attempt = 0; attempt < 1200; ++attempt) {
         uint8_t* textStart = nullptr;
         size_t   textSize  = 0;
         if (hook::GetModuleSection(L"gamedll_ph_x64_rwdi.dll", ".text", &textStart, &textSize)) {
+            // Locate both the function prologue and its internal `CheckModifiers`/`RbTreeNext` call sites.
             uint8_t* target = hook::FindPattern(
                 textStart, textSize, kGetActionValueSig, sizeof(kGetActionValueSig));
             uint8_t* calls = hook::FindPatternMasked(
                 textStart, textSize, kCallSitesSig, std::size(kCallSitesSig));
+            // Verify both signatures belong to the same function (`calls - 0xE2 == target`) with trailing rel32 room.
             if (target && calls &&
                 calls >= textStart + 0xE2 &&
                 static_cast<size_t>((textStart + textSize) - calls) >= std::size(kCallSitesSig) + 4 &&
                 calls - 0xE2 == target) {
+                // Decode the two helper call targets before installing the inline hook.
                 g_checkModifiers = hook::ResolveRel32As<CheckModifiersFn>(target + 0xE6);
                 g_rbTreeNext     = hook::ResolveRel32As<RbTreeNextFn>(target + 0xFE);
 
+                // Install a 15-byte inline trampoline on `InputManager::GetActionValue`.
                 void* tramp = nullptr;
                 if (hook::InstallInlineHook(
                         target, 15, reinterpret_cast<void*>(&HookGetActionValue), &tramp)) {
@@ -173,9 +192,11 @@ DWORD WINAPI InstallWorker(LPVOID) {
 
 } // namespace
 
+// Verifies the host executable and spawns the deferred hook installer thread.
 bool Install() {
     if (!hook::IsHostExecutable(L"DyingLightGame_x64_rwdi.exe")) return false;
 
+    // `gamedll_ph_x64_rwdi.dll` is loaded after `DllMain`, so hook asynchronously on a worker thread.
     HANDLE hThread = CreateThread(nullptr, 0, &InstallWorker, nullptr, 0, nullptr);
     if (!hThread) return false;
     CloseHandle(hThread);

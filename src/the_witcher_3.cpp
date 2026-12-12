@@ -13,12 +13,12 @@
 namespace mod::game {
 namespace {
 
-// float __fastcall CInputManager::GetFakeAxisValue(CInputManager* this, const uint32_t* actionCName)
+// `CInputManager::GetFakeAxisValue(this, actionCName)` signature.
 using GetFakeAxisFn = float(__fastcall*)(void* inputMgr, const uint32_t* actionCName);
 
-GetFakeAxisFn    g_origGetFakeAxis = nullptr;
-const uint32_t*  g_pCNameAxisLeftX = nullptr;
-const uint32_t*  g_pCNameAxisLeftY = nullptr;
+GetFakeAxisFn    g_origGetFakeAxis = nullptr; // Trampoline to original `CInputManager::GetFakeAxisValue`
+const uint32_t*  g_pCNameAxisLeftX = nullptr; // Runtime CName global for `GI_AxisLeftX`
+const uint32_t*  g_pCNameAxisLeftY = nullptr; // Runtime CName global for `GI_AxisLeftY`
 
 // Unique 29-byte prologue of FUN_142418b00 (CInputManager::GetFakeAxisValue) in witcher3.exe
 // (.text RVA 0x2418B00). First 3 instructions (16 bytes) contain no RIP-relative operands:
@@ -41,17 +41,16 @@ constexpr uint8_t kGetActionValueSig[] = {
     0xF8, 0x02, 0x75, 0x12, 0x8B, 0x02, 0x3B, 0x05
 };
 
-// Reads a 32-bit RIP-relative displacement at `dispAddr` and resolves the target pointer.
+// Decodes a 32-bit RIP-relative displacement into a `const uint32_t*` global pointer.
 const uint32_t* ResolveRipRelU32(const uint8_t* dispAddr) {
     int32_t disp = 0;
     std::memcpy(&disp, dispAddr, sizeof(disp));
     return reinterpret_cast<const uint32_t*>(dispAddr + 4 + disp);
 }
 
-// Replicates FUN_142418b00's active-context (+0x60) and ignored-action (+0xa4) guards
-// directly so analog movement works even before the first digital WASD keypress (when
-// CInputManager's lazy `m_fakeAxisEntries` array at +0xc8 has not been populated yet).
+// Replicates `GetFakeAxisValue`'s active-context (`+0x60`) and ignored-action (`+0xA4`) guards.
 bool IsAxisActionAllowed(const uint8_t* inputMgr, uint32_t actionName) {
+    // Verify `m_currentContext` (`+0x60`) is non-null and not equal to `m_contexts.end()`.
     const auto* curCtx = *reinterpret_cast<const uint8_t* const*>(inputMgr + 0x60);
     const auto* ctxBegin = *reinterpret_cast<const uint8_t* const*>(inputMgr + 0x68);
     const uint32_t ctxCount = *reinterpret_cast<const uint32_t*>(inputMgr + 0x70);
@@ -60,7 +59,7 @@ bool IsAxisActionAllowed(const uint8_t* inputMgr, uint32_t actionName) {
         return false;
     }
 
-    // Active context SInputAction table: unaligned ptr at +0x04, count at +0x0c, stride 0x20.
+    // Read the active context's `SInputAction` table (unaligned ptr at +0x04, count at +0x0c, stride 0x20).
     uint64_t actionsAddr = 0;
     std::memcpy(&actionsAddr, curCtx + 0x04, sizeof(actionsAddr));
     const uint32_t actionsCount = *reinterpret_cast<const uint32_t*>(curCtx + 0x0c);
@@ -69,6 +68,7 @@ bool IsAxisActionAllowed(const uint8_t* inputMgr, uint32_t actionName) {
         return false;
     }
 
+    // Confirm `actionName` is bound in the current gameplay context (blocks menus/dialogue/cutscenes).
     bool found = false;
     for (uint32_t i = 0; i < actionsCount; ++i) {
         if (*reinterpret_cast<const uint32_t*>(actions + static_cast<size_t>(i) * 0x20) == actionName) {
@@ -80,7 +80,7 @@ bool IsAxisActionAllowed(const uint8_t* inputMgr, uint32_t actionName) {
         return false;
     }
 
-    // Ignored action list (`IgnoreGameInput`): unaligned ptr at +0xa4, count at +0xac.
+    // Check `IgnoreGameInput` list (unaligned ptr at +0xa4, count at +0xac) for explicitly suppressed actions.
     uint64_t ignoredAddr = 0;
     std::memcpy(&ignoredAddr, inputMgr + 0xa4, sizeof(ignoredAddr));
     const uint32_t ignoredCount = *reinterpret_cast<const uint32_t*>(inputMgr + 0xac);
@@ -94,17 +94,16 @@ bool IsAxisActionAllowed(const uint8_t* inputMgr, uint32_t actionName) {
     return true;
 }
 
-// Detour for CInputManager::GetFakeAxisValue (FUN_142418b00).
-// Invoked by both WitcherScript and C++ GetActionValue whenever the game is in PC
-// (Keyboard/Mouse) mode and queries GI_AxisLeftX (+Right) or GI_AxisLeftY (+Forward).
-// Polls the DirectInput left stick and returns the corresponding float when deflected.
+// Detour for `CInputManager::GetFakeAxisValue`; injects left-stick X/Y for `GI_AxisLeftX`/`GI_AxisLeftY`.
 float __fastcall HookGetFakeAxisValue(void* inputMgr, const uint32_t* actionCName) {
+    // Call the original first so WASD and non-movement fake axes work untouched.
     const float origVal = g_origGetFakeAxis(inputMgr, actionCName);
 
     if (!inputMgr || !actionCName || !g_pCNameAxisLeftX || !g_pCNameAxisLeftY) {
         return origVal;
     }
 
+    // Filter to `GI_AxisLeftX` and `GI_AxisLeftY` before polling DirectInput.
     const uint32_t name = *actionCName;
     const bool isX = (name == *g_pCNameAxisLeftX);
     const bool isY = !isX && (name == *g_pCNameAxisLeftY);
@@ -112,11 +111,13 @@ float __fastcall HookGetFakeAxisValue(void* inputMgr, const uint32_t* actionCNam
         return origVal;
     }
 
+    // Poll the DirectInput left stick; preserve WASD (`origVal`) if centered.
     float stickX = 0.0f, stickY = 0.0f;
     if (!directinput::PollLeftStick(stickX, stickY)) {
         return origVal;
     }
 
+    // Return 0.0f when the action is not allowed in the active context or is ignored.
     if (!IsAxisActionAllowed(static_cast<const uint8_t*>(inputMgr), name)) {
         return 0.0f;
     }
@@ -126,36 +127,39 @@ float __fastcall HookGetFakeAxisValue(void* inputMgr, const uint32_t* actionCNam
 
 } // namespace
 
-// Installs The Witcher 3 MKB movement-axis hook during DLL startup.
-// Verifies the host executable is `witcher3.exe`, locates its `.text` section,
-// resolves GI_AxisLeftX / GI_AxisLeftY CName globals from FUN_14241e6e0, scans for
-// FUN_142418b00, and installs a 16-byte inline trampoline to `HookGetFakeAxisValue`.
+// Resolves `GI_AxisLeftX`/`GI_AxisLeftY` CName globals and hooks `CInputManager::GetFakeAxisValue`.
 bool Install() {
+    // Verify we are loaded inside `witcher3.exe`.
     if (!hook::IsHostExecutable(L"witcher3.exe")) {
         return false;
     }
 
+    // Locate the host executable's `.text` section.
     uint8_t* textStart = nullptr;
     size_t textSize = 0;
     if (!hook::GetTextSection(&textStart, &textSize)) {
         return false;
     }
 
+    // Locate `GetActionValue` and sanity-check the second `cmp eax, [rip+disp32]` (3B 05) at `+0x1E`.
     uint8_t* getActionValue = hook::FindPattern(
         textStart, textSize, kGetActionValueSig, sizeof(kGetActionValueSig));
     if (!getActionValue || getActionValue[0x1E] != 0x3B || getActionValue[0x1F] != 0x05) {
         return false;
     }
 
+    // Locate `CInputManager::GetFakeAxisValue`.
     uint8_t* target = hook::FindPattern(
         textStart, textSize, kGetFakeAxisSig, sizeof(kGetFakeAxisSig));
     if (!target) {
         return false;
     }
 
+    // Decode the runtime CName global pointers for `GI_AxisLeftX` (+0x18) and `GI_AxisLeftY` (+0x20).
     g_pCNameAxisLeftX = ResolveRipRelU32(getActionValue + 0x18);
     g_pCNameAxisLeftY = ResolveRipRelU32(getActionValue + 0x20);
 
+    // Install a 16-byte inline trampoline on `CInputManager::GetFakeAxisValue`.
     void* tramp = nullptr;
     if (!hook::InstallInlineHook(target, 16, reinterpret_cast<void*>(&HookGetFakeAxisValue), &tramp)) {
         return false;

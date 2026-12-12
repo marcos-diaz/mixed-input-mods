@@ -19,6 +19,7 @@
 namespace mod::directinput {
 namespace {
 
+// Minimal 2-axis DirectInput data format reading only `{ int32_t lX; int32_t lY; }`.
 constexpr DWORD kOptionalAnyAxis = DIDFT_OPTIONAL | DIDFT_ANYINSTANCE | DIDFT_AXIS;
 
 DIOBJECTDATAFORMAT kObjFmt[2] = {
@@ -35,10 +36,7 @@ const DIDATAFORMAT kDataFmtXY = {
     kObjFmt
 };
 
-// Holds the active DirectInput8 controller interface and its axis range bounds.
-// `dev` points to the acquired non-XInput joystick device, while `minX`/`maxX`
-// and `minY`/`maxY` store the driver's reported physical range so raw signed
-// integer readings can be normalized accurately into [-1.0f, 1.0f].
+// Active DirectInput8 device handle and its driver-reported physical X/Y axis bounds.
 struct DiDevice {
     IDirectInputDevice8W* dev = nullptr;
     int32_t minX = -32767, maxX = 32767;
@@ -47,17 +45,14 @@ struct DiDevice {
 
 using Di8CreateFn = HRESULT(WINAPI*)(HINSTANCE, DWORD, REFIID, LPVOID*, LPUNKNOWN);
 
-IDirectInput8W* g_pDI = nullptr;
-HWND            g_diHwnd = nullptr;
-ULONGLONG       g_lastEnumTick = 0;
-uint32_t        g_xinputIds[16] = {};
-uint32_t        g_numXinput = 0;
-DiDevice        g_device;
+IDirectInput8W* g_pDI           = nullptr; // Lazily created DirectInput8 root interface
+HWND            g_diHwnd        = nullptr; // Private hidden HWND fallback for SetCooperativeLevel
+ULONGLONG       g_lastEnumTick  = 0;       // Timestamp of last EnumDevices scan (2 s throttle)
+uint32_t        g_xinputIds[16] = {};      // Packed (VID | PID<<16) pairs of XInput devices to skip
+uint32_t        g_numXinput     = 0;       // Number of valid entries in `g_xinputIds`
+DiDevice        g_device;                  // Currently acquired non-XInput DirectInput controller
 
-// Returns the currently focused window handle if it belongs to this process.
-// Queries GetForegroundWindow and compares its owning PID against the current
-// process ID, returning `nullptr` when the game is unfocused so controller
-// polling is gated on focus and DirectInput receives a valid game HWND.
+// Returns the foreground HWND if it belongs to this process, or `nullptr` when unfocused.
 HWND GetProcessForegroundWindow() {
     HWND fg = GetForegroundWindow();
     if (!fg) return nullptr;
@@ -66,10 +61,7 @@ HWND GetProcessForegroundWindow() {
     return (fgPid == GetCurrentProcessId()) ? fg : nullptr;
 }
 
-// Performs a case-insensitive substring check for "IG_" in a wide string.
-// Windows appends "IG_" to the HID device path of XInput-compatible gamepads
-// reported by RawInput, allowing us to identify XInput controllers without
-// relying on WMI or hardcoded vendor/product tables.
+// Case-insensitive substring check for `"IG_"` (Windows' RawInput marker for XInput HID paths).
 bool ContainsIG(const wchar_t* s) {
     for (; s[0] && s[1] && s[2]; ++s) {
         if ((s[0] == L'I' || s[0] == L'i') &&
@@ -81,22 +73,23 @@ bool ContainsIG(const wchar_t* s) {
     return false;
 }
 
-// Populates `g_xinputIds` with packed VID/PID pairs of attached XInput devices.
-// Enumerates up to 64 RawInput HID devices, inspects each device's path for
-// the "IG_" marker, and packs its 16-bit vendor and product IDs into a uint32
-// matching DirectInput's `guidProduct.Data1` format for exclusion filtering.
+// Populates `g_xinputIds` with packed VID/PID pairs of attached XInput HID devices.
 void CollectXInputVidPids() {
     g_numXinput = 0;
+    // Query how many RawInput devices are currently attached.
     UINT num = 0;
     if (GetRawInputDeviceList(nullptr, &num, sizeof(RAWINPUTDEVICELIST)) != 0 || num == 0) return;
     if (num > 64) num = 64;
 
+    // Fetch up to 64 RawInput device descriptors.
     RAWINPUTDEVICELIST list[64];
     if (GetRawInputDeviceList(list, &num, sizeof(RAWINPUTDEVICELIST)) == static_cast<UINT>(-1)) return;
 
     for (UINT i = 0; i < num && g_numXinput < 16; ++i) {
+        // Ignore keyboards and mice; gamepads are HID devices.
         if (list[i].dwType != RIM_TYPEHID) continue;
 
+        // Check the HID device path for the `"IG_"` XInput marker.
         wchar_t name[260] = {};
         UINT nChars = 260;
         if (GetRawInputDeviceInfoW(list[i].hDevice, RIDI_DEVICENAME, name, &nChars) == static_cast<UINT>(-1) ||
@@ -104,6 +97,7 @@ void CollectXInputVidPids() {
             continue;
         }
 
+        // Pack VID (low 16) and PID (high 16) to match DirectInput's `guidProduct.Data1`.
         RID_DEVICE_INFO info = {};
         info.cbSize = sizeof(info);
         UINT infoSz = sizeof(info);
@@ -114,19 +108,17 @@ void CollectXInputVidPids() {
     }
 }
 
-// DirectInput8 EnumDevices callback that selects the first non-XInput gamepad.
-// Skips devices matching `g_xinputIds`, creates the device, sets the 2-axis XY
-// format and background non-exclusive cooperative level (using `nullptr` or a
-// private hidden window so System32\dinput8.dll never subclasses the game's main
-// HWND WndProc), requests [-32767, 32767] range, acquires it, and stops enumeration.
+// DirectInput8 EnumDevices callback that selects and acquires the first non-XInput gamepad.
 BOOL CALLBACK EnumDevicesCb(LPCDIDEVICEINSTANCEW lpddi, LPVOID) {
     if (g_device.dev) return DIENUM_STOP;
 
+    // Skip any device whose VID/PID matched an XInput `"IG_"` HID path.
     const uint32_t vidPid = lpddi->guidProduct.Data1;
     for (uint32_t i = 0; i < g_numXinput; ++i) {
         if (g_xinputIds[i] == vidPid) return DIENUM_CONTINUE;
     }
 
+    // Create the device interface and bind our 2-axis `{lX, lY}` data format.
     IDirectInputDevice8W* pDev = nullptr;
     if (FAILED(g_pDI->CreateDevice(lpddi->guidInstance, &pDev, nullptr)) || !pDev) {
         return DIENUM_CONTINUE;
@@ -135,6 +127,9 @@ BOOL CALLBACK EnumDevicesCb(LPCDIDEVICEINSTANCEW lpddi, LPVOID) {
         pDev->Release();
         return DIENUM_CONTINUE;
     }
+
+    // Use background non-exclusive access with `nullptr` (or a hidden private HWND) so
+    // `System32\dinput8.dll` never subclasses the game's main window WndProc.
     if (FAILED(pDev->SetCooperativeLevel(nullptr, DISCL_BACKGROUND | DISCL_NONEXCLUSIVE))) {
         if (!g_diHwnd) {
             g_diHwnd = CreateWindowExW(
@@ -148,11 +143,13 @@ BOOL CALLBACK EnumDevicesCb(LPCDIDEVICEINSTANCEW lpddi, LPVOID) {
         }
     }
 
+    // Request a signed [-32767, 32767] logical range across all device axes.
     DIPROPRANGE rng = {
         { sizeof(DIPROPRANGE), sizeof(DIPROPHEADER), 0u, DIPH_DEVICE }, -32767, 32767
     };
     pDev->SetProperty(DIPROP_RANGE, &rng.diph);
 
+    // Read back the actual per-axis ranges in case the driver clamps or ignores `SetProperty`.
     DiDevice entry;
     entry.dev = pDev;
 
@@ -163,21 +160,19 @@ BOOL CALLBACK EnumDevicesCb(LPCDIDEVICEINSTANCEW lpddi, LPVOID) {
         entry.minX = q.lMin;
         entry.maxX = q.lMax;
     }
-    q.diph.dwObj = 4u;
+    q.diph.dwObj = 4u; // Offset 4 = `lY` in `kObjFmt`
     if (SUCCEEDED(pDev->GetProperty(DIPROP_RANGE, &q.diph)) && q.lMax > q.lMin) {
         entry.minY = q.lMin;
         entry.maxY = q.lMax;
     }
 
+    // Acquire the device and stop enumeration after selecting the first valid controller.
     pDev->Acquire();
     g_device = entry;
     return DIENUM_STOP;
 }
 
-// Maps a raw DirectInput integer axis value from `[minV, maxV]` to `[-1.0f, 1.0f]`.
-// Returns 0.0f if the range is invalid (`maxV <= minV`), linearly rescales the
-// sample across the full span, and clamps the output to [-1.0f, 1.0f] to guard
-// against out-of-range spikes from misbehaving HID drivers.
+// Linearly maps a raw axis sample from `[minV, maxV]` into `[-1.0f, 1.0f]` with clamping.
 float NormalizeAxis(int32_t val, int32_t minV, int32_t maxV) {
     if (maxV <= minV) return 0.0f;
     float n = (static_cast<float>(val - minV) / static_cast<float>(maxV - minV)) * 2.0f - 1.0f;
@@ -188,16 +183,15 @@ float NormalizeAxis(int32_t val, int32_t minV, int32_t maxV) {
 
 } // namespace
 
-// Polls the first non-XInput DirectInput8 controller's left stick (X/Y axes).
-// Ensures the game window is focused, lazily loads dinput8.dll and retries device
-// discovery every 2s when detached, reads (lX, lY) with auto-reacquire on loss,
-// normalizes to [-1.0f, 1.0f] (+Y = Up), and returns true on any non-zero deflection.
+// Polls the first non-XInput DirectInput8 controller's left stick; returns true on non-zero deflection.
 bool PollLeftStick(float& outX, float& outY) {
     outX = 0.0f;
     outY = 0.0f;
 
+    // Ignore controller input whenever the game window is not focused.
     if (!GetProcessForegroundWindow()) return false;
 
+    // Lazily load `System32\dinput8.dll` and create the DirectInput8 root interface once.
     if (!g_pDI) {
         HMODULE hDi = nullptr;
         wchar_t sysDir[MAX_PATH] = {};
@@ -210,6 +204,7 @@ bool PollLeftStick(float& outX, float& outY) {
             hDi = LoadLibraryW(L"dinput8.dll");
         }
         if (!hDi) return false;
+
         auto pCreate = reinterpret_cast<Di8CreateFn>(
             reinterpret_cast<void*>(GetProcAddress(hDi, "DirectInput8Create")));
         if (!pCreate ||
@@ -220,6 +215,7 @@ bool PollLeftStick(float& outX, float& outY) {
         }
     }
 
+    // Retry device discovery every 2 seconds while no non-XInput controller is attached.
     const ULONGLONG now = GetTickCount64();
     if (!g_device.dev && (g_lastEnumTick == 0 || (now - g_lastEnumTick) >= 2000u)) {
         g_lastEnumTick = now;
@@ -229,6 +225,7 @@ bool PollLeftStick(float& outX, float& outY) {
 
     if (!g_device.dev) return false;
 
+    // Poll and read `{lX, lY}`, re-acquiring once if DirectInput reports lost input.
     struct { int32_t lX; int32_t lY; } xy = {};
     g_device.dev->Poll();
     HRESULT hr = g_device.dev->GetDeviceState(sizeof(xy), &xy);
@@ -239,6 +236,7 @@ bool PollLeftStick(float& outX, float& outY) {
         if (FAILED(hr)) return false;
     }
 
+    // Normalize both axes to [-1.0, 1.0] and invert Y so +Y is Up / Forward.
     const float fx = NormalizeAxis(xy.lX, g_device.minX, g_device.maxX);
     const float fy = -NormalizeAxis(xy.lY, g_device.minY, g_device.maxY);
 
@@ -247,6 +245,7 @@ bool PollLeftStick(float& outX, float& outY) {
     return (fx != 0.0f || fy != 0.0f);
 }
 
+// Polls the left stick and clamps the resulting vector magnitude to the unit circle (`<= 1.0`).
 bool PollLeftStickClamped(float& outX, float& outY) {
     if (!PollLeftStick(outX, outY)) return false;
     const float m2 = outX * outX + outY * outY;

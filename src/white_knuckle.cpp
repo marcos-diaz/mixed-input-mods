@@ -15,18 +15,20 @@
 namespace mod::game {
 namespace {
 
-unity::MonoApi      g_mono{};
-unity::MonoInvokeFn g_origMonoInvoke = nullptr;
+unity::MonoApi      g_mono{};                   // Loaded Mono C API table
+unity::MonoInvokeFn g_origMonoInvoke = nullptr; // Original `mono_runtime_invoke`
 
-void* g_imUpdate       = nullptr;
-void* g_setExcludeAuto = nullptr;
-void* g_getJoyCount    = nullptr;
-void* g_clearCtrlType  = nullptr;
-void* g_getKeyboard    = nullptr;
-void* g_setLastActive  = nullptr;
-void* g_gmVtable       = nullptr;
-void* g_gmInstanceFld  = nullptr;
+// Reflected managed methods, vtable, and static field handles.
+void* g_imUpdate       = nullptr; // `InputManager::Update`
+void* g_setExcludeAuto = nullptr; // `Rewired.Player+ControllerHelper::set_excludeFromControllerAutoAssignment`
+void* g_getJoyCount    = nullptr; // `Rewired.Player+ControllerHelper::get_joystickCount`
+void* g_clearCtrlType  = nullptr; // `Rewired.Player+ControllerHelper::ClearControllersOfType`
+void* g_getKeyboard    = nullptr; // `Rewired.Player+ControllerHelper::get_Keyboard`
+void* g_setLastActive  = nullptr; // `Rewired.Player+ControllerHelper::SetLastActiveController`
+void* g_gmVtable       = nullptr; // `CL_GameManager` MonoVTable* (for reading static `gMan`)
+void* g_gmInstanceFld  = nullptr; // `CL_GameManager::gMan` MonoClassField*
 
+// Runtime-reflected managed field byte offsets.
 struct {
     uint32_t imPlayer, imVecInputs;
     uint32_t viName, viVector;
@@ -36,21 +38,22 @@ struct {
     uint32_t listItems, listSize;
 } g_off{};
 
-void*    g_lastControllers = nullptr;
-uint32_t g_detachTick      = 0;
+void*    g_lastControllers = nullptr; // Last `ControllerHelper*` configured with auto-assign disabled
+uint32_t g_detachTick      = 0;       // Frame counter throttling periodic Rewired joystick-detach checks
 
-// Detaches any Rewired joysticks assigned to Player 0 and disables controller auto-assignment so
-// `InputManager.IsGamepad()` stays false (preserving KBM HUD/glyphs and mouse camera) even when a
-// DirectInput gamepad is connected or hot-plugged.
+// Detaches any Rewired joysticks from Player 0 so `InputManager.IsGamepad()` stays false (KBM HUD/camera).
 void EnsureRewiredKbmOnly(uint8_t* inputMgr) {
+    // Follow `InputManager.player -> controllers (ControllerHelper)`.
     auto* player = *reinterpret_cast<uint8_t**>(inputMgr + g_off.imPlayer);
     if (!player) return;
     void* ctrl = *reinterpret_cast<void**>(player + g_off.plControllers);
     if (!ctrl) return;
 
+    // Run every frame for the first 10 frames after Player creation, then throttle to once per 60 frames.
     const bool firstForCtrl = (ctrl != g_lastControllers);
     if (!firstForCtrl && ++g_detachTick >= 10u && (g_detachTick % 60u) != 0u) return;
 
+    // Disable Rewired controller auto-assignment once per `ControllerHelper` instance.
     void* exc = nullptr;
     if (firstForCtrl) {
         g_lastControllers = ctrl;
@@ -59,16 +62,19 @@ void EnsureRewiredKbmOnly(uint8_t* inputMgr) {
         g_origMonoInvoke(g_setExcludeAuto, ctrl, args, &exc);
     }
 
+    // Check if any joystick is currently attached to Player 0.
     exc = nullptr;
     void* boxedCount = g_origMonoInvoke(g_getJoyCount, ctrl, nullptr, &exc);
     if (!boxedCount || exc) return;
     if (*reinterpret_cast<const int32_t*>(g_mono.objectUnbox(boxedCount)) <= 0) return;
 
-    int32_t joyType = 2; // Rewired.ControllerType.Joystick
+    // Detach all joysticks (`Rewired.ControllerType.Joystick == 2`).
+    int32_t joyType = 2;
     void* clearArgs[1] = { &joyType };
     exc = nullptr;
     g_origMonoInvoke(g_clearCtrlType, ctrl, clearArgs, &exc);
 
+    // Restore Keyboard as the last active controller so UI prompts stay on KBM.
     exc = nullptr;
     if (void* kb = g_origMonoInvoke(g_getKeyboard, ctrl, nullptr, &exc); kb && !exc) {
         void* setArgs[1] = { kb };
@@ -77,9 +83,9 @@ void EnsureRewiredKbmOnly(uint8_t* inputMgr) {
     }
 }
 
-// Returns true only during active gameplay when menus, pause, loading, cutscenes, and input/move
-// locks are all inactive (checked against `CL_GameManager.gMan` and `ENT_Player`).
+// Returns true only during active gameplay (not paused, loading, locked, or in a cutscene).
 bool CanInjectGameplayMove() {
+    // Read static `CL_GameManager.gMan` and verify its native Unity `m_CachedPtr` is alive.
     uint8_t* gMan = nullptr;
     g_mono.fieldStaticGetValue(g_gmVtable, g_gmInstanceFld, &gMan);
     if (!gMan || !*reinterpret_cast<void**>(gMan + g_off.objCachedPtr)) return false;
@@ -88,6 +94,7 @@ bool CanInjectGameplayMove() {
         return false;
     }
 
+    // Verify `gMan.localPlayer` (`ENT_Player`) is alive and not paused, move-locked, or in a cutscene.
     auto* player = *reinterpret_cast<uint8_t**>(gMan + g_off.gmLocalPlayer);
     if (!player || !*reinterpret_cast<void**>(player + g_off.objCachedPtr)) return false;
     if (*(player + g_off.entPaused) || *(player + g_off.entMoveLocked) ||
@@ -102,6 +109,7 @@ void InjectMoveVector(uint8_t* inputMgr, float sx, float sy) {
     auto* list = *reinterpret_cast<uint8_t**>(inputMgr + g_off.imVecInputs);
     if (!list) return;
 
+    // Lazily reflect `List<VectorInput>`'s backing `_items` and `_size` offsets on first use.
     if (g_off.listItems == 0 || g_off.listSize == 0) {
         void* listCls = g_mono.objectGetClass(list);
         if (!g_mono.FieldOffset(listCls, "_items", g_off.listItems) ||
@@ -110,10 +118,12 @@ void InjectMoveVector(uint8_t* inputMgr, float sx, float sy) {
         }
     }
 
+    // Read the backing array pointer and list length with a sanity bound.
     void* items = *reinterpret_cast<void**>(list + g_off.listItems);
     const int32_t size = *reinterpret_cast<const int32_t*>(list + g_off.listSize);
     if (!items || size <= 0 || size > 64) return;
 
+    // Find the `"Move"` entry and overwrite its `Vector2` field with `(sx, sy)`.
     for (int32_t i = 0; i < size; ++i) {
         auto* vi = *reinterpret_cast<uint8_t**>(
             g_mono.arrayAddrWithSize(items, sizeof(void*), static_cast<uintptr_t>(i)));
@@ -131,14 +141,17 @@ void InjectMoveVector(uint8_t* inputMgr, float sx, float sy) {
 
 // Detour for UnityPlayer.dll's `mono_runtime_invoke` global slot intercepting `InputManager::Update`.
 void* __fastcall HookMonoInvoke(void* method, void* obj, void** params, void** exc) {
+    // Pass through immediately for all Mono methods other than `InputManager::Update`.
     if (method != g_imUpdate || !obj) {
         return g_origMonoInvoke(method, obj, params, exc);
     }
 
+    // Keep Rewired joysticks detached before `UpdateInputs()` runs.
     auto* self = static_cast<uint8_t*>(obj);
     EnsureRewiredKbmOnly(self);
     void* ret = g_origMonoInvoke(method, obj, params, exc);
 
+    // After `UpdateInputs()`, overwrite `"Move"` with our clamped DirectInput stick if deflected.
     float sx = 0.0f, sy = 0.0f;
     if (CanInjectGameplayMove() && directinput::PollLeftStickClamped(sx, sy)) {
         InjectMoveVector(self, sx, sy);
@@ -146,15 +159,16 @@ void* __fastcall HookMonoInvoke(void* method, void* obj, void** params, void** e
     return ret;
 }
 
-// Reflects `InputManager`, `CL_GameManager`, `ENT_Player`, and `Rewired.Player+ControllerHelper`
-// metadata from `Assembly-CSharp` and `Rewired_Core` once Mono finishes loading.
+// Reflects `InputManager`, `CL_GameManager`, `ENT_Player`, and Rewired metadata from Mono assemblies.
 bool ResolveMono(const unity::MonoApi& mono, void* domain, void* const* images) {
+    // Require the optional static-field, boxing, array, and string Mono APIs used by this mod.
     if (!mono.classVtable || !mono.fieldStaticGetValue || !mono.objectGetClass ||
         !mono.objectUnbox || !mono.arrayAddrWithSize || !mono.stringLength || !mono.stringChars) {
         return false;
     }
     g_mono = mono;
 
+    // Look up classes from `Assembly-CSharp` (`images[0]`) and `Rewired_Core` (`images[1]`).
     void* gameImg    = images[0];
     void* rewiredImg = images[1];
     void* imCls      = mono.classFromName(gameImg, "", "InputManager");
@@ -164,6 +178,7 @@ bool ResolveMono(const unity::MonoApi& mono, void* domain, void* const* images) 
     void* plCls      = mono.classFromName(rewiredImg, "Rewired", "Player");
     void* ctrlCls    = mono.FindNestedClass(plCls, "ControllerHelper");
 
+    // Resolve all managed methods and the `CL_GameManager.gMan` static field handle.
     g_imUpdate       = imCls   ? mono.classGetMethod(imCls, "Update", 0) : nullptr;
     g_setExcludeAuto = ctrlCls ? mono.classGetMethod(ctrlCls, "set_excludeFromControllerAutoAssignment", 1) : nullptr;
     g_getJoyCount    = ctrlCls ? mono.classGetMethod(ctrlCls, "get_joystickCount", 0) : nullptr;
@@ -173,6 +188,7 @@ bool ResolveMono(const unity::MonoApi& mono, void* domain, void* const* images) 
     g_gmVtable       = gmCls   ? mono.classVtable(domain, gmCls) : nullptr;
     g_gmInstanceFld  = gmCls   ? mono.classGetField(gmCls, "gMan") : nullptr;
 
+    // Resolve every required instance field offset and fail if any metadata lookup is missing.
     return g_imUpdate && g_setExcludeAuto && g_getJoyCount && g_clearCtrlType &&
            g_getKeyboard && g_setLastActive && g_gmVtable && g_gmInstanceFld &&
            mono.FieldOffset(imCls,  "player",          g_off.imPlayer)      &&
@@ -193,7 +209,7 @@ bool ResolveMono(const unity::MonoApi& mono, void* domain, void* const* images) 
 
 } // namespace
 
-// Installs the deferred `mod::unity` `mono_runtime_invoke` hook for White Knuckle.
+// Verifies `White Knuckle.exe` and starts the deferred `mod::unity` Mono invoke hook worker.
 bool Install() {
     if (!hook::IsHostExecutable(L"White Knuckle.exe")) return false;
 

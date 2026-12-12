@@ -13,6 +13,7 @@
 namespace mod::game {
 namespace {
 
+// Player input update function (`FUN_1402499a0`) signature.
 using UpdateInputFn = void(__fastcall*)(
     uint8_t* playerInput,
     void* param2,
@@ -34,8 +35,8 @@ constexpr size_t kMoveXOffset     = 0x2B8u; // float (+Right)
 constexpr size_t kMoveYOffset     = 0x2BCu; // float (+Forward)
 constexpr size_t kInputModeOffset = 0x2C0u; // uint8_t (0 = KeyboardMouse)
 
-UpdateInputFn    g_origUpdateInput = nullptr;
-IsInputBlockedFn g_isInputBlocked  = nullptr;
+UpdateInputFn    g_origUpdateInput = nullptr; // Trampoline to original `FUN_1402499a0`
+IsInputBlockedFn g_isInputBlocked  = nullptr; // Resolved `FUN_140ec5750` input-block gate
 
 // Unique 50-byte prologue of FUN_1402499a0 in enshrouded.exe (.text RVA 0x2499A0),
 // ending on the `call rel32` (0xE8) to FUN_140ec5750 (IsInputBlocked).
@@ -53,18 +54,14 @@ constexpr uint8_t kUpdateInputSig[] = {
     0xCF, 0xE8
 };
 
-// Resolves a 32-bit RIP-relative call target from the displacement address following 0xE8.
+// Decodes a 32-bit RIP-relative `call` target from the displacement immediately after `0xE8`.
 IsInputBlockedFn ResolveCallTarget(const uint8_t* dispAddr) {
     int32_t disp = 0;
     std::memcpy(&disp, dispAddr, sizeof(disp));
     return reinterpret_cast<IsInputBlockedFn>(dispAddr + 4 + disp);
 }
 
-// Detour for Enshrouded's player input update (FUN_1402499a0).
-// Calls the original function first so keyboard/mouse state and InputMode stay intact,
-// then on the primary movement pass (`passIndex == 0`, when input is not blocked) polls
-// the DirectInput left stick and writes `(stickX, stickY)` into `playerInput` (+0x2B8/+0x2BC)
-// with `playerInput[0x2C0] = 0` whenever stick deflection is non-zero.
+// Detour for `FUN_1402499a0`; writes analog left-stick X/Y into `playerInput` on pass 0.
 void __fastcall HookUpdateInput(
     uint8_t* playerInput,
     void* param2,
@@ -78,17 +75,21 @@ void __fastcall HookUpdateInput(
     int64_t deltaTimeNs,
     uint32_t param11,
     void* param12) {
+    // Check the input-blocked gate before calling the original update (matches engine timing).
     const bool blocked =
         g_isInputBlocked && inputMapper && (g_isInputBlocked(inputMapper) != 0);
 
+    // Run the original input update so KBM state and non-movement actions stay intact.
     g_origUpdateInput(
         playerInput, param2, param3, param4, inputMapper, param6,
         param7, passIndex, param9, deltaTimeNs, param11, param12);
 
+    // Only inject on the primary movement pass (`passIndex == 0`) when gameplay input is unblocked.
     if (passIndex != 0 || blocked || !playerInput) {
         return;
     }
 
+    // Poll the DirectInput left stick and overwrite movement floats while keeping mode = KBM (0).
     float stickX = 0.0f, stickY = 0.0f;
     if (directinput::PollLeftStick(stickX, stickY)) {
         *reinterpret_cast<float*>(playerInput + kMoveXOffset) = stickX;
@@ -99,28 +100,30 @@ void __fastcall HookUpdateInput(
 
 } // namespace
 
-// Installs the Enshrouded MKB movement-stick hook during DLL startup.
-// Verifies the host executable is `enshrouded.exe`, locates its `.text` section,
-// scans for the unique 50-byte prologue of FUN_1402499a0, resolves FUN_140ec5750,
-// and installs a 15-byte inline trampoline detouring execution to `HookUpdateInput`.
+// Scans `enshrouded.exe` for `FUN_1402499a0`, resolves `IsInputBlocked`, and installs the hook.
 bool Install() {
+    // Verify we are loaded inside `enshrouded.exe`.
     if (!hook::IsHostExecutable(L"enshrouded.exe")) {
         return false;
     }
 
+    // Locate the host executable's `.text` section.
     uint8_t* textStart = nullptr;
     size_t textSize = 0;
     if (!hook::GetTextSection(&textStart, &textSize)) {
         return false;
     }
 
+    // Find `FUN_1402499a0` and ensure 4 trailing bytes remain for the `call IsInputBlocked` rel32.
     uint8_t* target = hook::FindPattern(textStart, textSize, kUpdateInputSig, sizeof(kUpdateInputSig));
     if (!target || static_cast<size_t>((textStart + textSize) - target) < sizeof(kUpdateInputSig) + 4) {
         return false;
     }
 
+    // Resolve the `IsInputBlocked` gate function from the trailing `call rel32`.
     g_isInputBlocked = ResolveCallTarget(target + sizeof(kUpdateInputSig));
 
+    // Install a 15-byte inline trampoline on `FUN_1402499a0`.
     void* tramp = nullptr;
     if (!hook::InstallInlineHook(target, 15, reinterpret_cast<void*>(&HookUpdateInput), &tramp)) {
         return false;

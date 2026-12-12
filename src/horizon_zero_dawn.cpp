@@ -12,9 +12,10 @@
 namespace mod::game {
 namespace {
 
+// `FUN_14014c460` (Nixxes MKB input poll) signature.
 using MkbPollFn = void(__fastcall*)(void* nxInputImpl, int deviceIndex, uint8_t* outState);
 
-MkbPollFn g_origMkbPoll = nullptr;
+MkbPollFn g_origMkbPoll = nullptr; // Trampoline to original `FUN_14014c460`
 
 // Unique 26-byte prologue of FUN_14014c460 in HorizonZeroDawnRemastered.exe (.text RVA 0x14C460).
 // First 3 instructions (15 bytes) contain no RIP-relative operands:
@@ -52,9 +53,12 @@ constexpr uint8_t kMountWasdSig[] = {
     0x0F, 0x84, 0xE4, 0x00, 0x00, 0x00
 };
 
+// Detour for `FUN_14014c460`; injects analog left-stick X/Y into primary device `outState[0..1]`.
 void __fastcall HookMkbPoll(void* nxInputImpl, int deviceIndex, uint8_t* outState) {
+    // Run the original MKB poll first so keyboard/mouse state and UI mode stay intact.
     g_origMkbPoll(nxInputImpl, deviceIndex, outState);
 
+    // Inject stick X/Y only for primary device 0 when the stick is deflected.
     float stickX = 0.0f, stickY = 0.0f;
     if (deviceIndex == 0 && outState && directinput::PollLeftStick(stickX, stickY)) {
         auto* moveXY = reinterpret_cast<float*>(outState);
@@ -68,11 +72,12 @@ void __fastcall HookMkbPoll(void* nxInputImpl, int deviceIndex, uint8_t* outStat
 
 extern "C" {
 
-__attribute__((used)) const uint8_t* g_hzdIsMkbActive       = nullptr;
-__attribute__((used)) const uint8_t* g_hzdOnFootSkip        = nullptr;
-__attribute__((used)) const uint8_t* g_hzdOnFootFallthrough = nullptr;
-__attribute__((used)) const uint8_t* g_hzdMountSkip         = nullptr;
-__attribute__((used)) const uint8_t* g_hzdMountFallthrough  = nullptr;
+// Addresses resolved during `Install()` and read directly by the mid-function assembly stubs below.
+__attribute__((used)) const uint8_t* g_hzdIsMkbActive       = nullptr; // Engine `DAT_1499a5e4d` KBM-active flag
+__attribute__((used)) const uint8_t* g_hzdOnFootSkip        = nullptr; // Target skipping on-foot WASD overwrite
+__attribute__((used)) const uint8_t* g_hzdOnFootFallthrough = nullptr; // Target entering on-foot WASD overwrite
+__attribute__((used)) const uint8_t* g_hzdMountSkip         = nullptr; // Target skipping mount WASD overwrite
+__attribute__((used)) const uint8_t* g_hzdMountFallthrough  = nullptr; // Target entering mount WASD overwrite
 
 void HzdOnFootWasdStub();
 void HzdMountWasdStub();
@@ -89,38 +94,38 @@ __asm__(
 
     ".globl HzdOnFootWasdStub\n"
     "HzdOnFootWasdStub:\n"
-    "  vmovups xmm9, xmmword ptr [rax]\n"
-    "  push rcx\n"
-    "  mov ecx, dword ptr [rax]\n"
-    "  or  ecx, dword ptr [rax + 4]\n"
-    "  and ecx, 0x7FFFFFFF\n"
-    "  pop rcx\n"
-    "  jnz 1f\n"
-    "  push rax\n"
-    "  mov rax, qword ptr [rip + g_hzdIsMkbActive]\n"
-    "  movzx edx, byte ptr [rax]\n"
-    "  pop rax\n"
-    "  test dl, dl\n"
-    "  jz 1f\n"
+    "  vmovups xmm9, xmmword ptr [rax]\n"            // Replay stolen load of stick Vec2
+    "  push rcx\n"                                   // Preserve rcx while testing Vec2 != (0, 0)
+    "  mov ecx, dword ptr [rax]\n"                   // Load stick.x bits
+    "  or  ecx, dword ptr [rax + 4]\n"               // Combine with stick.y bits
+    "  and ecx, 0x7FFFFFFF\n"                        // Mask off IEEE-754 sign bit (-0.0f == 0)
+    "  pop rcx\n"                                    // Restore rcx (pop does not alter RFLAGS)
+    "  jnz 1f\n"                                     // Non-zero analog stick -> skip WASD overwrite
+    "  push rax\n"                                   // Preserve rax while loading g_hzdIsMkbActive
+    "  mov rax, qword ptr [rip + g_hzdIsMkbActive]\n"// Load &DAT_1499a5e4d
+    "  movzx edx, byte ptr [rax]\n"                  // Replay original `movzx edx, [DAT_1499a5e4d]`
+    "  pop rax\n"                                    // Restore rax
+    "  test dl, dl\n"                                // Replay original `test dl, dl`
+    "  jz 1f\n"                                      // KBM inactive -> skip WASD overwrite
     "  jmp qword ptr [rip + g_hzdOnFootFallthrough]\n"
     "1:\n"
     "  jmp qword ptr [rip + g_hzdOnFootSkip]\n"
 
     ".globl HzdMountWasdStub\n"
     "HzdMountWasdStub:\n"
-    "  vmovups xmm0, xmmword ptr [rax]\n"
-    "  vmovdqa xmmword ptr [rsp + 0x20], xmm0\n"
-    "  push rcx\n"
-    "  mov ecx, dword ptr [rax]\n"
-    "  or  ecx, dword ptr [rax + 4]\n"
-    "  and ecx, 0x7FFFFFFF\n"
-    "  pop rcx\n"
-    "  jnz 1f\n"
-    "  push rax\n"
-    "  mov rax, qword ptr [rip + g_hzdIsMkbActive]\n"
-    "  cmp byte ptr [rax], r13b\n"
-    "  pop rax\n"
-    "  jz 1f\n"
+    "  vmovups xmm0, xmmword ptr [rax]\n"            // Replay stolen load of mount stick Vec2
+    "  vmovdqa xmmword ptr [rsp + 0x20], xmm0\n"     // Replay stolen stack spill (before pushing rcx)
+    "  push rcx\n"                                   // Preserve rcx while testing Vec2 != (0, 0)
+    "  mov ecx, dword ptr [rax]\n"                   // Load stick.x bits
+    "  or  ecx, dword ptr [rax + 4]\n"               // Combine with stick.y bits
+    "  and ecx, 0x7FFFFFFF\n"                        // Mask off IEEE-754 sign bit
+    "  pop rcx\n"                                    // Restore rcx (pop does not alter RFLAGS)
+    "  jnz 1f\n"                                     // Non-zero analog stick -> skip WASD overwrite
+    "  push rax\n"                                   // Preserve rax while loading g_hzdIsMkbActive
+    "  mov rax, qword ptr [rip + g_hzdIsMkbActive]\n"// Load &DAT_1499a5e4d
+    "  cmp byte ptr [rax], r13b\n"                   // Replay original `cmp [DAT_1499a5e4d], r13b`
+    "  pop rax\n"                                    // Restore rax (pop does not alter RFLAGS)
+    "  jz 1f\n"                                      // Equal -> skip WASD overwrite
     "  jmp qword ptr [rip + g_hzdMountFallthrough]\n"
     "1:\n"
     "  jmp qword ptr [rip + g_hzdMountSkip]\n"
@@ -130,34 +135,42 @@ __asm__(
 
 namespace mod::game {
 
+// Installs the MKB poll inline hook and both mid-function WASD branch guards.
 bool Install() {
+    // Verify we are loaded inside `HorizonZeroDawnRemastered.exe`.
     if (!hook::IsHostExecutable(L"HorizonZeroDawnRemastered.exe")) return false;
 
+    // Locate the host executable's `.text` section.
     uint8_t* textStart = nullptr;
     size_t   textSize  = 0;
     if (!hook::GetTextSection(&textStart, &textSize)) return false;
 
+    // Scan for `MkbPoll` and both on-foot / mount WASD branch sites.
     uint8_t* mkbPoll    = hook::FindPattern(textStart, textSize, kMkbPollSig, sizeof(kMkbPollSig));
     uint8_t* onFootSite = hook::FindPattern(textStart, textSize, kOnFootWasdSig, sizeof(kOnFootWasdSig));
     uint8_t* mountSite  = hook::FindPattern(textStart, textSize, kMountWasdSig, sizeof(kMountWasdSig));
     if (!mkbPoll || !onFootSite || !mountSite) return false;
 
+    // Confirm both WASD branch sites reference the exact same `DAT_1499a5e4d` KBM flag.
     const uint8_t* isMkbOnFoot = hook::ResolveRel32(onFootSite + 3);
     const uint8_t* isMkbMount  = hook::ResolveRel32(mountSite + 3);
     if (!isMkbOnFoot || isMkbOnFoot != isMkbMount) return false;
 
+    // Populate target addresses used by `HzdOnFootWasdStub` and `HzdMountWasdStub`.
     g_hzdIsMkbActive       = isMkbOnFoot;
     g_hzdOnFootSkip        = hook::ResolveRel32(onFootSite + 15);
     g_hzdOnFootFallthrough = onFootSite + sizeof(kOnFootWasdSig);
     g_hzdMountSkip         = hook::ResolveRel32(mountSite + 19);
     g_hzdMountFallthrough  = mountSite + sizeof(kMountWasdSig);
 
+    // Install the 15-byte inline trampoline on `FUN_14014c460` (`MkbPoll`).
     void* tramp = nullptr;
     if (!hook::InstallInlineHook(mkbPoll, 15, reinterpret_cast<void*>(&HookMkbPoll), &tramp)) {
         return false;
     }
     g_origMkbPoll = reinterpret_cast<MkbPollFn>(tramp);
 
+    // Patch both mid-function WASD branches to jump into our non-clobbering guard stubs.
     return hook::PatchAbsJmp(onFootSite, sizeof(kOnFootWasdSig), reinterpret_cast<const void*>(&HzdOnFootWasdStub)) &&
            hook::PatchAbsJmp(mountSite,  sizeof(kMountWasdSig),  reinterpret_cast<const void*>(&HzdMountWasdStub));
 }
