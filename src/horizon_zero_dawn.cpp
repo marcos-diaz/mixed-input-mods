@@ -84,9 +84,21 @@ void HzdMountWasdStub();
 
 } // extern "C"
 
-// Mid-function non-clobbering WASD branch guards:
-// Replay the stolen AVX vector load/store, skip the WASD overwrite if the analog stick
-// Vec2 at `[rax]` is non-zero (ignoring sign bit) or if KBM mode is inactive, otherwise
+// Mid-function non-clobbering WASD branch guards.
+//
+// Why this must be raw assembly rather than a C++ detour:
+//   1. Mid-function entry: `PatchAbsJmp` jumps here from the middle of `FUN_140b4b760` /
+//      `FUN_140f17d40` (no `call`, no return address, no Win64 shadow space, and `rsp` points
+//      at the caller's live frame where `[rsp+0x20]` is accessed directly).
+//   2. Non-clobbering registers: Caller-owned volatile GPRs/XMMs (`rax`, `rcx`, `rdx`, `xmm0`,
+//      `xmm9`, `r13b`, etc.) are live across the patch site; a C++ function would freely
+//      clobber volatile registers and emit an incompatible prologue/epilogue.
+//   3. Exact instruction replay & dual jump exits: Each stub must replay the stolen AVX load/
+//      store (`vmovups`/`vmovdqa`) before touching `rsp` and exit via an indirect `jmp` to
+//      either the skip target or the fallthrough target rather than `ret`.
+//
+// Behavior: replay the stolen AVX vector load/store, skip the WASD overwrite if the analog
+// stick Vec2 at `[rax]` is non-zero (ignoring sign bit) or if KBM mode is inactive, otherwise
 // fall through into the WASD path.
 __asm__(
     ".intel_syntax noprefix\n"
