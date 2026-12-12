@@ -6,20 +6,20 @@ _A reusable toolkit for achieving Mixed Input, by forcing analog character movem
 
 | Title | Engine | Hook method | Steam Build ID | Last tested |
 | :--- | :--- | :--- | :--- | :--- |
-| Control | Northlight | `winmm.dll` | [21225456](https://steamdb.info/app/870780/patchnotes/) | Dec 2026 |
-| Dead Space (2023) | Frostbite | `dinput8.dll` | [10602756](https://steamdb.info/app/1693980/patchnotes/) | Nov 2026 |
-| Dusk | Unity | `version.dll` | [18105507](https://steamdb.info/app/519860/patchnotes/) | Dec 2026 |
-| Dying Light 2 | C-Engine | `version.dll` | [26889205](https://steamdb.info/app/534380/patchnotes/) | Dec 2026 |
-| Enshrouded | Holistic | `dinput8.dll` | [27063612](https://steamdb.info/app/1203620/patchnotes/) | Dec 2026 |
-| Horizon Forbidden West | Decima | `version.dll` | [14835813](https://steamdb.info/app/2420110/patchnotes/) | Nov 2026 |
-| Horizon Zero Dawn | Decima | `version.dll` | [17237254](https://steamdb.info/app/2561580/patchnotes/) | Dec 2026 |
-| Metro Exodus | 4A Engine | `dinput8.dll` | [6544595](https://steamdb.info/app/412020/patchnotes/) | Dec 2026 |
-| Pragmata | RE Engine | `REFramework` | [24543093](https://steamdb.info/app/3357650/patchnotes/) | Dec 2026 |
-| Prodeus | Unity | `version.dll` | [9679369](https://steamdb.info/app/964800/patchnotes/) | Dec 2026 |
-| Resident Evil 2 (2019) | RE Engine | `version.dll` | [11636119](https://steamdb.info/app/883710/patchnotes/) | Dec 2026 |
-| Roboquest | Unreal Engine | `version.dll` | [22092854](https://steamdb.info/app/692890/patchnotes/) | Dec 2026 |
-| The Witcher 3 | REDengine | `dinput8.dll` | [26940956](https://steamdb.info/app/292030/patchnotes/) | Nov 2026 |
-| White Knuckle | Unity | `version.dll` | [27166601](https://steamdb.info/app/3195790/patchnotes/) | Dec 2026 |
+| Control | Northlight | `winmm.dll` | [21225456](https://steamdb.info/app/870780/patchnotes/) | 2026-12 |
+| Dead Space (2023) | Frostbite | `dinput8.dll` | [10602756](https://steamdb.info/app/1693980/patchnotes/) | 2026-11 |
+| Dusk | Unity | `version.dll` | [18105507](https://steamdb.info/app/519860/patchnotes/) | 2026-12 |
+| Dying Light 2 | C-Engine | `version.dll` | [26889205](https://steamdb.info/app/534380/patchnotes/) | 2026-12 |
+| Enshrouded | Holistic | `dinput8.dll` | [27063612](https://steamdb.info/app/1203620/patchnotes/) | 2026-12 |
+| Horizon Forbidden West | Decima | `version.dll` | [14835813](https://steamdb.info/app/2420110/patchnotes/) | 2026-11 |
+| Horizon Zero Dawn | Decima | `version.dll` | [17237254](https://steamdb.info/app/2561580/patchnotes/) | 2026-12 |
+| Metro Exodus | 4A Engine | `dinput8.dll` | [6544595](https://steamdb.info/app/412020/patchnotes/) | 2026-12 |
+| Pragmata | RE Engine | `REFramework` | [24543093](https://steamdb.info/app/3357650/patchnotes/) | 2026-12 |
+| Prodeus | Unity | `version.dll` | [9679369](https://steamdb.info/app/964800/patchnotes/) | 2026-12 |
+| Resident Evil 2 (2019) | RE Engine | `version.dll` | [11636119](https://steamdb.info/app/883710/patchnotes/) | 2026-12 |
+| Roboquest | Unreal Engine | `version.dll` | [22092854](https://steamdb.info/app/692890/patchnotes/) | 2026-12 |
+| The Witcher 3 | REDengine | `dinput8.dll` | [26940956](https://steamdb.info/app/292030/patchnotes/) | 2026-11 |
+| White Knuckle | Unity | `version.dll` | [27166601](https://steamdb.info/app/3195790/patchnotes/) | 2026-12 |
 
 ## Intro
 
