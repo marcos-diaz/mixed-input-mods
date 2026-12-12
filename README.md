@@ -6,6 +6,7 @@ _A reusable toolkit for achieving Mixed Input, by forcing analog character movem
 
 | Title | Engine | Hook method | Steam Build ID | Last tested |
 | :--- | :--- | :--- | :--- | :--- |
+| Control | Northlight | `winmm.dll` | [21225456](https://steamdb.info/app/870780/patchnotes/) | Dec 2026 |
 | Dead Space (2023) | Frostbite | `dinput8.dll` | [10602756](https://steamdb.info/app/1693980/patchnotes/) | Nov 2026 |
 | Dusk | Unity | `version.dll` | [18105507](https://steamdb.info/app/519860/patchnotes/) | Dec 2026 |
 | Dying Light 2 | C-Engine | `version.dll` | [26889205](https://steamdb.info/app/534380/patchnotes/) | Dec 2026 |

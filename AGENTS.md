@@ -33,6 +33,7 @@ This guide helps coding agents add analog DirectInput left-stick movement suppor
 | `src/lib/unity.cpp` | Shared Unity Mono bootstrap: `UnityPlayer.dll` `mono_runtime_invoke` slot finder, `mono-2.0-bdwgc.dll` C API loader, deferred assembly-reflection worker, and atomic slot swap. |
 | `src/lib/dinput8.{cpp,def}` | Transparent forwarding proxy for all 6 `System32\dinput8.dll` exports. |
 | `src/lib/version.{cpp,def}` | Transparent forwarding proxy for all 17 `System32\version.dll` exports. |
+| `src/lib/winmm.{cpp,def}` | Transparent forwarding proxy for all 180 `System32\winmm.dll` exports. |
 | `src/lib/reframework.cpp` | Native REFramework plugin entrypoint (`reframework_plugin_initialize` → `mod::game::Install()`). |
 | `src/<game_id>.cpp` | Per-game hook implementation. |
 
@@ -94,6 +95,7 @@ Inspect the game executable's PE import table (and existing files in the game di
 | :--- | :--- | :--- | :--- |
 | `version` | `version.dll` | Next to `<exe>` | Default choice when the game imports `version.dll` and has no conflicting `version.dll` in its folder. |
 | `dinput8` | `dinput8.dll` | Next to `<exe>` | Use when the game imports `dinput8.dll` and does not rely on another `dinput8.dll` loader (such as REFramework). |
+| `winmm` | `winmm.dll` | Next to `<exe>` | Use when the game (or a statically imported game DLL) imports `winmm.dll` instead of `version.dll`/`dinput8.dll`. |
 | `reframework` | `mixed_input.dll` | `reframework\plugins\` | Use for RE Engine games that already use REFramework (`dinput8.dll`), or when initialization must wait until `reframework_plugin_initialize`. |
 
 ---

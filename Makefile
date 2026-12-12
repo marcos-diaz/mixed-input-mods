@@ -5,13 +5,14 @@ LDFLAGS  := -static -static-libgcc -static-libstdc++ -Wl,--enable-stdcall-fixup 
 COMMON  := src/lib/dllmain.cpp src/lib/hook.cpp src/lib/spec.cpp src/lib/gamepad.cpp src/lib/unity.cpp
 HEADERS := $(wildcard src/headers/*.h)
 
-# Game registry: $(call game, <id>, <dinput8|version|reframework>, <exe>)
+# Game registry: $(call game, <id>, <dinput8|version|winmm|reframework>, <exe>)
 define game
 GAMES               += $(strip $(1))
 EXE_$(strip $(1))   := $(strip $(3))
 $(strip $(2))_GAMES += $(strip $(1))
 endef
 
+$(eval $(call game, control,                winmm,       Control_DX12.exe))
 $(eval $(call game, dead_space,             dinput8,     Dead Space.exe))
 $(eval $(call game, dusk,                   version,     Dusk.exe))
 $(eval $(call game, dying_light_2,          version,     ph\work\bin\x64\DyingLightGame_x64_rwdi.exe))
@@ -23,9 +24,11 @@ $(eval $(call game, resident_evil_2,        version,     re2.exe))
 $(eval $(call game, roboquest,              version,     RoboQuest\Binaries\Win64\RoboQuest-Win64-Shipping.exe))
 $(eval $(call game, the_witcher_3,          dinput8,     bin\x64_dx12\witcher3.exe))
 $(eval $(call game, white_knuckle,          version,     White Knuckle.exe))
+$(eval $(call game, witchfire,              version,     Witchfire\Binaries\Win64\Witchfire-Win64-Shipping.exe))
 
 TARGETS := $(version_GAMES:%=build/%/version.dll) \
            $(dinput8_GAMES:%=build/%/dinput8.dll) \
+           $(winmm_GAMES:%=build/%/winmm.dll) \
            $(reframework_GAMES:%=build/%/mixed_input.dll)
 
 ifeq ($(OS),Windows_NT)
@@ -56,6 +59,7 @@ $(GAMES:%=build/%):
 
 $(dinput8_GAMES):     %: build/%/dinput8.dll
 $(version_GAMES):     %: build/%/version.dll
+$(winmm_GAMES):       %: build/%/winmm.dll
 $(reframework_GAMES): %: build/%/mixed_input.dll
 
 build/%/dinput8.dll: src/%.cpp $(COMMON) src/lib/dinput8.cpp src/lib/dinput8.def $(HEADERS) | build/%
@@ -64,6 +68,10 @@ build/%/dinput8.dll: src/%.cpp $(COMMON) src/lib/dinput8.cpp src/lib/dinput8.def
 
 build/%/version.dll: src/%.cpp $(COMMON) src/lib/version.cpp src/lib/version.def $(HEADERS) | build/%
 	$(CXX) $(CXXFLAGS) -shared $(COMMON) src/lib/version.cpp $< src/lib/version.def $(LDFLAGS) -o $@
+	$(file >$(@D)/install.txt,$(INSTALL_TXT))
+
+build/%/winmm.dll: src/%.cpp $(COMMON) src/lib/winmm.cpp src/lib/winmm.def $(HEADERS) | build/%
+	$(CXX) $(CXXFLAGS) -shared $(COMMON) src/lib/winmm.cpp $< src/lib/winmm.def $(LDFLAGS) -o $@
 	$(file >$(@D)/install.txt,$(INSTALL_TXT))
 
 build/%/mixed_input.dll: src/%.cpp src/lib/hook.cpp src/lib/spec.cpp src/lib/gamepad.cpp src/lib/reframework.cpp $(HEADERS) | build/%
