@@ -53,23 +53,18 @@ void*    g_lastControllers = nullptr; // Last `ControllerHelper*` configured wit
 uint32_t g_detachTick      = 0;       // Frame counter throttling periodic Rewired joystick-detach checks
 bool     g_owHeld[4]       = {};      // Per-direction hysteresis latches (+X, -X, +Y, -Y) for overworld map
 
-// Checks whether a UnityEngine.Object pointer is non-null and backed by a live native object.
-bool IsUnityObjectAlive(const uint8_t* obj) {
-    return obj != nullptr && *reinterpret_cast<void* const*>(obj + g_off.objCachedPtr) != nullptr;
-}
-
 // Returns true when `GameMenuManager.instance` is alive and on the main menu scene.
 bool IsMainMenuActive() {
     uint8_t* gmm = nullptr;
-    g_il2cpp.il2cppFieldStaticGetValue(g_gmmInstanceFld, &gmm);
-    return IsUnityObjectAlive(gmm) && *(gmm + g_off.gmmIsMainMenu) != 0;
+    g_il2cpp.GetStaticField(nullptr, g_gmmInstanceFld, &gmm);
+    return unity::IsObjectAlive(gmm, g_off.objCachedPtr) && *(gmm + g_off.gmmIsMainMenu) != 0;
 }
 
 // Returns true when `AutoMapDraw.instance` is alive and the 3D automap is open.
 bool IsAutoMapOpen() {
     uint8_t* amd = nullptr;
-    g_il2cpp.il2cppFieldStaticGetValue(g_amdInstanceFld, &amd);
-    return IsUnityObjectAlive(amd) && *(amd + g_off.amdMapOpen) != 0;
+    g_il2cpp.GetStaticField(nullptr, g_amdInstanceFld, &amd);
+    return unity::IsObjectAlive(amd, g_off.objCachedPtr) && *(amd + g_off.amdMapOpen) != 0;
 }
 
 // Detaches any Rewired joysticks from `_rwPlayer` so `lastInputGamepad` stays false (KBM HUD/camera).

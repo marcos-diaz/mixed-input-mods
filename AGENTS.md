@@ -25,11 +25,11 @@ This guide helps coding agents add analog DirectInput left-stick movement suppor
 | `src/headers/gamepad.h` | Declares `mod::directinput::PollLeftStick` and `PollLeftStickClamped` (unit-circle clamp). |
 | `src/headers/hook.h` | Declares PE/scanning/patching helpers (`IsHostExecutable`, `GetModuleSection`, `GetTextSection`, `GetCodeSection`, `IsReadableRegion`, `FindPattern`, `FindPatternSafe`, `FindPatternMasked`, `ResolveRel32`/`ResolveRel32As`, `WriteAbsJmp`, `PatchAbsJmp`, `InstallInlineHook`, `PatchPointerSlot`). |
 | `src/headers/proxy.h` | Shared x86_64 forwarding-proxy generator (`MOD_DEFINE_DLL_PROXY`) for `System32` proxy DLLs. |
-| `src/headers/unity.h` | Declares `mod::unity` (`Runtime`, `RuntimeApi`/`MonoApi`, `HookSpec`/`MonoHookSpec`, `FindInvokeSlot`, `InstallInvokeHook`) for Unity Mono and IL2CPP games. |
+| `src/headers/unity.h` | Declares `mod::unity` (`Runtime`, `RuntimeApi`/`MonoApi`, `ManagedList`, `HookSpec`/`MonoHookSpec`, `IsObjectAlive`, `ManagedStringStartsWith`, `FindInvokeSlot`, `InstallInvokeHook`, `InstallIcallHook`) for all Unity Mono and IL2CPP versions. |
 | `src/lib/dllmain.cpp` | `DllMain` calling `mod::game::Install()` on `DLL_PROCESS_ATTACH` (linked into `dinput8`, `version`, and `winmm` builds). |
 | `src/lib/gamepad.cpp` | DirectInput8 device discovery (excludes XInput via RawInput `IG_` VID/PID), window-focus gating, and normalized stick polling. |
 | `src/lib/hook.cpp` | PE section lookup, exact/masked/safe scanning, `rel32` resolution, pointer-slot swaps, and x64 inline trampoline installation. |
-| `src/lib/unity.cpp` | Shared Unity Mono / IL2CPP bootstrap: `UnityPlayer.dll` `*_runtime_invoke` slot finder, `mono-2.0-bdwgc.dll` / `GameAssembly.dll` C API loader, deferred assembly-reflection worker, and atomic slot swap. |
+| `src/lib/unity.cpp` | Shared Unity Mono / IL2CPP bootstrap (Unity 5.x through Unity 6): `*_runtime_invoke` slot finder, `scripting_add_internal_call` hook, `mono.dll` / `mono-2.0-bdwgc.dll` / `GameAssembly.dll` C API loader, managed object/string/list helpers, deferred reflection worker, and atomic slot swap. |
 | `src/lib/dinput8.{cpp,def}` | Transparent forwarding proxy for all 6 `System32\dinput8.dll` exports. |
 | `src/lib/version.{cpp,def}` | Transparent forwarding proxy for all 17 `System32\version.dll` exports. |
 | `src/lib/winmm.{cpp,def}` | Transparent forwarding proxy for all 180 `System32\winmm.dll` exports. |

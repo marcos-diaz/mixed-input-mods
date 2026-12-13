@@ -11,6 +11,7 @@ _A reusable toolkit for achieving Mixed Input, by forcing analog character movem
 | Dusk | Unity | `version.dll` | [18105507](https://steamdb.info/app/519860/patchnotes/) | 2026-12 |
 | Dying Light 2 | C-Engine | `version.dll` | [26889205](https://steamdb.info/app/534380/patchnotes/) | 2026-12 |
 | Enshrouded | Holistic | `dinput8.dll` | [27063612](https://steamdb.info/app/1203620/patchnotes/) | 2026-12 |
+| Enter the Gungeon | Unity | `version.dll` | [3829397](https://steamdb.info/app/311690/patchnotes/) | 2026-12 |
 | Horizon Forbidden West | Decima | `version.dll` | [14835813](https://steamdb.info/app/2420110/patchnotes/) | 2026-11 |
 | Horizon Zero Dawn | Decima | `version.dll` | [17237254](https://steamdb.info/app/2561580/patchnotes/) | 2026-12 |
 | Metro Exodus | 4A Engine | `dinput8.dll` | [6544595](https://steamdb.info/app/412020/patchnotes/) | 2026-12 |

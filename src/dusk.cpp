@@ -10,18 +10,15 @@
 
 #include <cstdint>
 #include <cstring>
-#include <iterator>
 
 namespace mod::game {
 namespace {
 
-// Unity internal-call registration and `UnityEngine.Input` native icall signatures.
-using AddIcallFn  = void(__fastcall*)(const char* name, void* func);
+// `UnityEngine.Input` native icall signatures.
 using GetKeyIntFn = uint8_t(__fastcall*)(int32_t keyCode);
 using GetAxisFn   = float(__fastcall*)(void* monoStr);
 using GetButtonFn = uint8_t(__fastcall*)(void* monoStr);
 
-AddIcallFn          g_origAddIcall   = nullptr; // Trampoline to `scripting_add_internal_call`
 GetKeyIntFn         g_origGetKeyInt  = nullptr; // Original `UnityEngine.Input::GetKeyInt`
 GetAxisFn           g_origGetAxis    = nullptr; // Original `UnityEngine.Input::GetAxis`
 GetAxisFn           g_origGetAxisRaw = nullptr; // Original `UnityEngine.Input::GetAxisRaw`
@@ -42,28 +39,9 @@ struct {
 uint8_t* g_updTarget = nullptr;
 float    g_updX = 0.0f, g_updY = 0.0f;
 
-// Unique 31-byte masked prologue of scripting_add_internal_call in UnityPlayer.dll
-// (Base DUSK 2018.2.8 RVA 0x5F1130; DUSK HD 2018.4.36 RVA 0x906150), matching the
-// `mov rbp, rcx; jbe` (48 8B E9 76) bytes immediately following the 4-byte RIP disp32.
-// First 4 stolen instructions (15 bytes) contain zero RIP-relative operands:
-//   48 89 5C 24 10    mov  [rsp+0x10], rbx
-//   48 89 6C 24 18    mov  [rsp+0x18], rbp
-//   56                push rsi
-//   48 83 EC 20       sub  rsp, 0x20
-constexpr int16_t kAddIcallSig[] = {
-    0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x6C,
-    0x24, 0x18, 0x56, 0x48, 0x83, 0xEC, 0x20, 0x33,
-    0xDB, 0x48, 0x8B, 0xF2, 0x48, 0x39, 0x1D,
-    hook::kAny, hook::kAny, hook::kAny, hook::kAny,
-    0x48, 0x8B, 0xE9, 0x76
-};
-
-// Checks whether a managed MonoString (+0x10 len, +0x14 UTF-16LE chars) starts with `"joystick"`.
+// Checks whether a managed string starts with `"joystick"`.
 bool IsJoystickMonoString(void* monoStr) {
-    if (!monoStr) return false;
-    const auto* p = static_cast<const uint8_t*>(monoStr);
-    const int32_t len = *reinterpret_cast<const int32_t*>(p + 0x10);
-    return len >= 8 && std::memcmp(p + 0x14, L"joystick", 16) == 0;
+    return unity::ManagedStringStartsWith(monoStr, L"joystick", 8);
 }
 
 // First `GetKeyInt` inside `MyControllerScript::Update` runs right after `padInput` is zeroed (IL_011E).
@@ -85,17 +63,15 @@ uint8_t __fastcall HookGetBtn(void* s)     { return IsJoystickMonoString(s) ? 0 
 uint8_t __fastcall HookGetBtnDown(void* s) { return IsJoystickMonoString(s) ? 0 : g_origGetBtnDown(s); }
 uint8_t __fastcall HookGetBtnUp(void* s)   { return IsJoystickMonoString(s) ? 0 : g_origGetBtnUp(s); }
 
-// Intercepts Unity icall registration to wrap `UnityEngine.Input::{GetKeyInt,GetAxis*,GetButton*}`.
-void __fastcall HookAddIcall(const char* name, void* func) {
-    if (name && func) {
-        if      (std::strcmp(name, "UnityEngine.Input::GetKeyInt")     == 0) { g_origGetKeyInt  = reinterpret_cast<GetKeyIntFn>(func); func = reinterpret_cast<void*>(&HookGetKeyInt); }
-        else if (std::strcmp(name, "UnityEngine.Input::GetAxis")       == 0) { g_origGetAxis    = reinterpret_cast<GetAxisFn>(func);   func = reinterpret_cast<void*>(&HookGetAxis); }
-        else if (std::strcmp(name, "UnityEngine.Input::GetAxisRaw")    == 0) { g_origGetAxisRaw = reinterpret_cast<GetAxisFn>(func);   func = reinterpret_cast<void*>(&HookGetAxisRaw); }
-        else if (std::strcmp(name, "UnityEngine.Input::GetButton")     == 0) { g_origGetBtn     = reinterpret_cast<GetButtonFn>(func); func = reinterpret_cast<void*>(&HookGetBtn); }
-        else if (std::strcmp(name, "UnityEngine.Input::GetButtonDown") == 0) { g_origGetBtnDown = reinterpret_cast<GetButtonFn>(func); func = reinterpret_cast<void*>(&HookGetBtnDown); }
-        else if (std::strcmp(name, "UnityEngine.Input::GetButtonUp")   == 0) { g_origGetBtnUp   = reinterpret_cast<GetButtonFn>(func); func = reinterpret_cast<void*>(&HookGetBtnUp); }
-    }
-    g_origAddIcall(name, func);
+// Filters Unity icall registrations to wrap `UnityEngine.Input::{GetKeyInt,GetAxis*,GetButton*}`.
+void* FilterIcall(const char* name, void* func) {
+    if      (std::strcmp(name, "UnityEngine.Input::GetKeyInt")     == 0) { g_origGetKeyInt  = reinterpret_cast<GetKeyIntFn>(func); return reinterpret_cast<void*>(&HookGetKeyInt); }
+    else if (std::strcmp(name, "UnityEngine.Input::GetAxis")       == 0) { g_origGetAxis    = reinterpret_cast<GetAxisFn>(func);   return reinterpret_cast<void*>(&HookGetAxis); }
+    else if (std::strcmp(name, "UnityEngine.Input::GetAxisRaw")    == 0) { g_origGetAxisRaw = reinterpret_cast<GetAxisFn>(func);   return reinterpret_cast<void*>(&HookGetAxisRaw); }
+    else if (std::strcmp(name, "UnityEngine.Input::GetButton")     == 0) { g_origGetBtn     = reinterpret_cast<GetButtonFn>(func); return reinterpret_cast<void*>(&HookGetBtn); }
+    else if (std::strcmp(name, "UnityEngine.Input::GetButtonDown") == 0) { g_origGetBtnDown = reinterpret_cast<GetButtonFn>(func); return reinterpret_cast<void*>(&HookGetBtnDown); }
+    else if (std::strcmp(name, "UnityEngine.Input::GetButtonUp")   == 0) { g_origGetBtnUp   = reinterpret_cast<GetButtonFn>(func); return reinterpret_cast<void*>(&HookGetBtnUp); }
+    return func;
 }
 
 // Detour for UnityPlayer's `mono_runtime_invoke` handling `MyControllerScript::{FixedUpdate,Update}`.
@@ -160,23 +136,8 @@ bool Install() {
     // Verify we are loaded inside `Dusk.exe`.
     if (!hook::IsHostExecutable(L"Dusk.exe")) return false;
 
-    // Locate `UnityPlayer.dll`'s `.text` and `.rdata` sections.
-    uint8_t *text = nullptr, *rdata = nullptr;
-    size_t textSz = 0, rdataSz = 0;
-    if (!hook::GetModuleSection(L"UnityPlayer.dll", ".text", &text, &textSz) ||
-        !hook::GetModuleSection(L"UnityPlayer.dll", ".rdata", &rdata, &rdataSz)) return false;
-
-    // Locate `scripting_add_internal_call` and UnityPlayer's global `mono_runtime_invoke` slot.
-    uint8_t* addIcall = hook::FindPatternMasked(text, textSz, kAddIcallSig, std::size(kAddIcallSig));
-    void* volatile* monoInvokeSlot = unity::FindMonoInvokeSlot(text, textSz, rdata, rdataSz);
-    if (!addIcall || !monoInvokeSlot) return false;
-
     // Hook `scripting_add_internal_call` synchronously before Unity registers its Input icalls.
-    void* tramp = nullptr;
-    if (!hook::InstallInlineHook(addIcall, 15, reinterpret_cast<void*>(&HookAddIcall), &tramp)) {
-        return false;
-    }
-    g_origAddIcall = reinterpret_cast<AddIcallFn>(tramp);
+    if (!unity::InstallIcallHook(&FilterIcall)) return false;
 
     // Spawn the deferred Mono reflection worker to swap `mono_runtime_invoke` once `Assembly-CSharp` loads.
     unity::MonoHookSpec spec{};
@@ -185,7 +146,7 @@ bool Install() {
     spec.onResolve     = &ResolveMono;
     spec.detour        = &HookMonoInvoke;
     spec.outOrigInvoke = &g_origMonoInvoke;
-    return unity::InstallMonoInvokeHook(monoInvokeSlot, spec);
+    return unity::InstallMonoInvokeHook(spec);
 }
 
 } // namespace mod::game

@@ -10,7 +10,6 @@
 #include "headers/unity.h"
 
 #include <cstdint>
-#include <cstring>
 
 namespace mod::game {
 namespace {
@@ -35,11 +34,11 @@ struct {
     uint32_t plControllers, objCachedPtr;
     uint32_t gmLocalPlayer, gmPaused, gmLoading, gmLockPlayer, gmLockInput;
     uint32_t entPaused, entMoveLocked, entCutscene;
-    uint32_t listItems, listSize;
 } g_off{};
 
-void*    g_lastControllers = nullptr; // Last `ControllerHelper*` configured with auto-assign disabled
-uint32_t g_detachTick      = 0;       // Frame counter throttling periodic Rewired joystick-detach checks
+unity::ManagedList g_vecList{};             // Cached `List<VectorInput>` layout
+void*              g_lastControllers = nullptr; // Last `ControllerHelper*` configured with auto-assign disabled
+uint32_t           g_detachTick      = 0;       // Frame counter throttling periodic Rewired joystick-detach checks
 
 // Detaches any Rewired joysticks from Player 0 so `InputManager.IsGamepad()` stays false (KBM HUD/camera).
 void EnsureRewiredKbmOnly(uint8_t* inputMgr) {
@@ -87,8 +86,8 @@ void EnsureRewiredKbmOnly(uint8_t* inputMgr) {
 bool CanInjectGameplayMove() {
     // Read static `CL_GameManager.gMan` and verify its native Unity `m_CachedPtr` is alive.
     uint8_t* gMan = nullptr;
-    g_mono.fieldStaticGetValue(g_gmVtable, g_gmInstanceFld, &gMan);
-    if (!gMan || !*reinterpret_cast<void**>(gMan + g_off.objCachedPtr)) return false;
+    g_mono.GetStaticField(g_gmVtable, g_gmInstanceFld, &gMan);
+    if (!unity::IsObjectAlive(gMan, g_off.objCachedPtr)) return false;
     if (*(gMan + g_off.gmPaused) || *(gMan + g_off.gmLoading) ||
         *(gMan + g_off.gmLockPlayer) || *(gMan + g_off.gmLockInput)) {
         return false;
@@ -96,7 +95,7 @@ bool CanInjectGameplayMove() {
 
     // Verify `gMan.localPlayer` (`ENT_Player`) is alive and not paused, move-locked, or in a cutscene.
     auto* player = *reinterpret_cast<uint8_t**>(gMan + g_off.gmLocalPlayer);
-    if (!player || !*reinterpret_cast<void**>(player + g_off.objCachedPtr)) return false;
+    if (!unity::IsObjectAlive(player, g_off.objCachedPtr)) return false;
     if (*(player + g_off.entPaused) || *(player + g_off.entMoveLocked) ||
         *(player + g_off.entCutscene)) {
         return false;
@@ -106,31 +105,18 @@ bool CanInjectGameplayMove() {
 
 // Writes `(sx, sy)` into the `"Move"` entry of `InputManager.vectorInputs` (`List<VectorInput>`).
 void InjectMoveVector(uint8_t* inputMgr, float sx, float sy) {
-    auto* list = *reinterpret_cast<uint8_t**>(inputMgr + g_off.imVecInputs);
-    if (!list) return;
+    void* list = *reinterpret_cast<void**>(inputMgr + g_off.imVecInputs);
+    if (!g_vecList.Reflect(g_mono, list)) return;
 
-    // Lazily reflect `List<VectorInput>`'s backing `_items` and `_size` offsets on first use.
-    if (g_off.listItems == 0 || g_off.listSize == 0) {
-        void* listCls = g_mono.objectGetClass(list);
-        if (!g_mono.FieldOffset(listCls, "_items", g_off.listItems) ||
-            !g_mono.FieldOffset(listCls, "_size",  g_off.listSize)) {
-            return;
-        }
-    }
+    // Read list length with a sanity bound and overwrite the `"Move"` entry's `Vector2`.
+    const int32_t size = g_vecList.Count(list);
+    if (size <= 0 || size > 64) return;
 
-    // Read the backing array pointer and list length with a sanity bound.
-    void* items = *reinterpret_cast<void**>(list + g_off.listItems);
-    const int32_t size = *reinterpret_cast<const int32_t*>(list + g_off.listSize);
-    if (!items || size <= 0 || size > 64) return;
-
-    // Find the `"Move"` entry and overwrite its `Vector2` field with `(sx, sy)`.
     for (int32_t i = 0; i < size; ++i) {
-        auto* vi = *reinterpret_cast<uint8_t**>(
-            g_mono.arrayAddrWithSize(items, sizeof(void*), static_cast<uintptr_t>(i)));
+        auto* vi = static_cast<uint8_t*>(g_vecList.GetPtr(g_mono, list, i));
         if (!vi) continue;
         void* nameStr = *reinterpret_cast<void**>(vi + g_off.viName);
-        if (!nameStr || g_mono.stringLength(nameStr) != 4) continue;
-        if (std::memcmp(g_mono.stringChars(nameStr), L"Move", 8) != 0) continue;
+        if (!g_mono.StringEquals(nameStr, L"Move", 4)) continue;
 
         auto* vec = reinterpret_cast<float*>(vi + g_off.viVector);
         vec[0] = sx;
