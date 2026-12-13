@@ -10,6 +10,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-tags: true
 
       - name: Install MinGW-w64 toolchain
         run: make install
@@ -19,8 +21,11 @@ jobs:
 
       - name: Generate metadata.txt
         run: |
+          TAG=$(git tag --points-at HEAD | paste -sd ', ' -)
           {
+            echo "This build was automatically generated on GitHub Actions"
             echo "Branch: ${{ github.ref_name }}"
+            echo "Tag: ${TAG:-none}"
             echo "Commit: ${{ github.sha }}"
             echo "Action run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}"
             echo ""
