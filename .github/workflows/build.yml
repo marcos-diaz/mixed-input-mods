@@ -18,9 +18,17 @@ jobs:
         run: make -j verify
 
       - name: Generate metadata.txt
+        id: metadata
         run: |
           git fetch --tags --force --depth=1 --quiet
           TAG=$(git tag --points-at HEAD | paste -sd ', ' -)
+          RELEASE_NUM=$(git tag --points-at HEAD | sed -nE 's/^release-([0-9]+)$/\1/p' | head -n1)
+          if [ -n "$RELEASE_NUM" ]; then
+            ARTIFACT_NAME="mixed-input-mods-v$RELEASE_NUM"
+          else
+            ARTIFACT_NAME="mixed-input-mods"
+          fi
+          echo "artifact_name=${ARTIFACT_NAME}" >> "$GITHUB_OUTPUT"
           {
             echo "This build was automatically generated on GitHub Actions"
             echo "Branch: ${{ github.ref_name }}"
@@ -37,5 +45,5 @@ jobs:
       - name: Upload built mods
         uses: actions/upload-artifact@v4
         with:
-          name: mixed-input-mods
+          name: ${{ steps.metadata.outputs.artifact_name }}
           path: build/
