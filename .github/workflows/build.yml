@@ -20,9 +20,7 @@ jobs:
       - name: Generate metadata.txt
         id: metadata
         run: |
-          git fetch --tags --force --depth=1 --quiet
-          TAG=$(git tag --points-at HEAD | paste -sd ', ' -)
-          RELEASE_NUM=$(git tag --points-at HEAD | sed -nE 's/^release-([0-9]+)$/\1/p' | head -n1)
+          RELEASE_NUM=$(echo "${{ github.ref_name }}" | sed -nE 's/^release-([0-9]+)$/\1/p')
           if [ -n "$RELEASE_NUM" ]; then
             ARTIFACT_NAME="mixed-input-mods-v$RELEASE_NUM"
           else
@@ -31,8 +29,7 @@ jobs:
           echo "artifact_name=${ARTIFACT_NAME}" >> "$GITHUB_OUTPUT"
           {
             echo "This build was automatically generated on GitHub Actions"
-            echo "Branch: ${{ github.ref_name }}"
-            echo "Tag: ${TAG:-none}"
+            echo "Branch/Tag: ${{ github.ref_name }}"
             echo "Commit: ${{ github.sha }}"
             echo "Action run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}"
             echo ""
